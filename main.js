@@ -14,9 +14,8 @@ const VOICES = {
   toTraining: { file: 'audio/to_training.mp3', speaker: '안내', text: '훈련장으로 이동합니다.' },
   owlHello: { file: 'audio/owl_hello.mp3', speaker: OWL, text: '어서 와, 총잡이! 나는 이 훈련장의 교관 부엉이야.' },
   owlHowTo: { file: 'audio/owl_howto.mp3', speaker: OWL, text: '퀘스트 창의 목표를 읽고, 그 적만 정확히 쏘면 돼!' },
-  owlStage1: { file: 'audio/owl_stage1.mp3', speaker: OWL, text: '훈련 1단계! 준비됐지?' },
-  owlStageMid: { file: 'audio/owl_stage_mid.mp3', speaker: OWL, text: '좋아, 다음 단계다. 집중해!' },
-  owlStageLast: { file: 'audio/owl_stage_last.mp3', speaker: OWL, text: '마지막 단계! 실력을 보여 줘!' },
+  owlStart: { file: 'audio/owl_start.mp3', speaker: OWL, text: '훈련 시작! 몰려오는 웨이브를 하나씩 깨 보자!' },
+  owlStartAgain: { file: 'audio/owl_start_again.mp3', speaker: OWL, text: '다시 왔구나, 총잡이! 이번 훈련도 힘내자!' },
   owlPracticeClear: { file: 'audio/owl_practice_clear.mp3', speaker: OWL, text: '좋아, 기본은 익혔군! 이제 진짜 훈련이다.' },
   owlClear3: { file: 'audio/owl_clear3.mp3', speaker: OWL, text: '완벽해! 타고난 총잡이야!' },
   owlClear2: { file: 'audio/owl_clear2.mp3', speaker: OWL, text: '훌륭해! 조금만 더 정확하게!' },
@@ -24,6 +23,7 @@ const VOICES = {
   owlUpgrade: { file: 'audio/owl_upgrade.mp3', speaker: OWL, text: '네 리볼버가 한층 강해졌어!' },
   owlRest: { file: 'audio/owl_rest.mp3', speaker: OWL, text: '모닥불 앞에서 잠깐 쉬어 가자.' },
   owlAsk: { file: 'audio/owl_ask.mp3', speaker: OWL, text: '마지막으로 몇 가지만 물어볼게.' },
+  owlSeeYou: { file: 'audio/owl_see_you.mp3', speaker: OWL, text: '수고했어! 잠깐 쉬고 다음 훈련에서 또 보자!' },
   owlBye: { file: 'audio/owl_bye.mp3', speaker: OWL, text: '튜토리얼 끝! 이제 진짜 모험을 떠나 보자!' },
 };
 const MUSIC_FILE = 'audio/bgm.mp3'; // 있으면 이 음악을 반복 재생, 없으면 코드로 만든 잔잔한 음악
@@ -79,16 +79,18 @@ for (const el of [0, 12]) for (const az of [-30, -15, 0, 15, 30]) SLOTS.push({ a
 // ============================================================
 // 설정
 // ============================================================
+// 한 번 플레이(세션) = 조건 하나. 세션은 웨이브(목표 stageKills개)를 이어 가다가 sessionMin분이 지나면
+// 그 웨이브가 끝날 때 마친다. 참가자는 세 조건을 세 세션으로 나눠 order 순서대로 한다.
 const DEFAULTS = {
-  pid: 'P1', order: 'ABC',
+  pid: 'P1', order: 'ABC', cond: 'auto',
   near: 0.7, focal: 1.4, target: 6,
-  stageKills: 12, roundsPer: 1, practice: true, practiceKills: 6, monsterKills: 3,
+  sessionMin: 3, stageKills: 12, practice: true, practiceKills: 6, monsterKills: 3,
   hudAngle: 20, hudDown: 10, nTargets: 4, targetAngle: 5, itiMs: 400, keepCmd: true, hideHud: true, music: true,
 };
 const FIELDS = [
-  ['pid', 'text'], ['order', 'text'],
+  ['pid', 'text'], ['order', 'text'], ['cond', 'text'],
   ['near', 'num'], ['focal', 'num'], ['target', 'num'],
-  ['stageKills', 'num'], ['roundsPer', 'num'], ['practice', 'check'], ['practiceKills', 'num'], ['monsterKills', 'num'],
+  ['sessionMin', 'num'], ['stageKills', 'num'], ['practice', 'check'], ['practiceKills', 'num'], ['monsterKills', 'num'],
   ['hudAngle', 'num'], ['hudDown', 'num'], ['nTargets', 'num'], ['targetAngle', 'num'],
   ['itiMs', 'num'], ['keepCmd', 'check'], ['hideHud', 'check'], ['music', 'check'],
 ];
@@ -114,7 +116,7 @@ function readForm() {
     else s[k] = el.value.trim();
   }
   s.nTargets = Math.max(2, Math.min(10, Math.round(s.nTargets)));
-  s.roundsPer = Math.max(1, Math.round(s.roundsPer));
+  s.sessionMin = Math.max(0.1, s.sessionMin);
   s.stageKills = Math.max(1, Math.round(s.stageKills));
   s.practiceKills = Math.max(1, Math.round(s.practiceKills));
   s.monsterKills = Math.max(0, Math.round(s.monsterKills));
@@ -903,7 +905,19 @@ const confirmKey = () => (game.mode === 'vr' ? 'A/X 버튼' : 'Space');
 const shootKey = () => (game.mode === 'vr' ? '방아쇠' : '클릭');
 const pauseKey = () => (game.mode === 'vr' ? 'B/Y 버튼' : 'Esc');
 const hudDistOf = (cond) => (cond === 'A' ? S.near : cond === 'B' ? S.focal : S.target);
-const stageName = (r) => (r.practice ? '기초 훈련' : `훈련 ${r.pos}단계`);
+const stageName = (r) => (r.practice ? '기초 훈련' : `${r.pos}번째 훈련`);
+
+// 이 기기에 저장된, 이 참가자가 끝까지 마친 세션들 (오래된 것부터)
+function doneSessions(pid) {
+  return listSaved().filter((x) => x.settings.pid === pid && x.done && x.cond)
+    .sort((a, b) => a.sessionId.localeCompare(b.sessionId));
+}
+// 이번 세션의 조건과 번호: '자동'이면 순서에서 아직 안 한 첫 조건
+function planNext(pid, order, cond) {
+  const done = doneSessions(pid), doneConds = done.map((x) => x.cond);
+  const auto = [...order].find((c) => !doneConds.includes(c)) || null;
+  return { cond: cond === 'auto' ? (auto || order[0]) : cond, no: done.length + 1, done, auto };
+}
 
 function startSession(mode) {
   S = readForm();
@@ -911,12 +925,12 @@ function startSession(mode) {
   game.mode = mode;
   game.sessionId = stamp();
   log = { trials: [], rounds: [], prefs: null };
+  const plan = planNext(S.pid, S.order, S.cond);
+  game.cond = plan.cond;
+  game.sessionNo = plan.no;
   const rounds = [];
   if (S.practice) rounds.push({ practice: true, cond: 'B', pos: 0, goal: S.practiceKills, monsters: Math.min(S.monsterKills, 2) });
-  let pos = 0;
-  for (let r = 0; r < S.roundsPer; r++) {
-    for (const ch of S.order) rounds.push({ practice: false, cond: ch, pos: ++pos, goal: S.stageKills, monsters: Math.min(S.monsterKills, S.stageKills) });
-  }
+  rounds.push({ practice: false, cond: plan.cond, pos: plan.no, goal: S.stageKills, monsters: Math.min(S.monsterKills, S.stageKills) });
   game.rounds = rounds;
   game.ri = 0;
   game.lastCmd = '';
@@ -988,9 +1002,8 @@ function showIntro() {
   game.phase = 'intro';
   hud.group.visible = false;
   const r = game.rounds[game.ri];
-  const total = game.rounds.filter((x) => !x.practice).length;
   if (r.practice) say('owlHello', 'owlHowTo');
-  else say(r.pos === 1 ? 'owlStage1' : r.pos === total ? 'owlStageLast' : 'owlStageMid');
+  else say(game.sessionNo > 1 ? 'owlStartAgain' : 'owlStart');
   const lines = r.practice
     ? [
       '퀘스트 창에 목표가 뜨면 읽으세요.',
@@ -999,13 +1012,14 @@ function showIntro() {
       `일시정지: ${pauseKey()}`,
     ]
     : [
-      `목표 ${r.goal}개 처치 · 마지막 ${r.monsters}개는 몬스터`,
+      `웨이브마다 목표 ${r.goal}개 · 마지막 ${r.monsters}개는 몬스터`,
+      `약 ${S.sessionMin}분 동안 웨이브가 이어집니다.`,
       '연속으로 맞히면 콤보 경험치!',
       '정면을 보고, 준비되면 시작을 누르세요.',
     ];
   panel.show({
     kicker: '총잡이 훈련장',
-    title: r.practice ? '기초 훈련' : `훈련 ${r.pos} / ${total}단계`,
+    title: stageName(r),
     lines,
     buttons: [{ label: '시작', onClick: startRound }],
   });
@@ -1019,7 +1033,8 @@ function startRound() {
   const d = hudDistOf(r.cond);
   setHudDistance(d);
   const now = performance.now();
-  game.R = { ...r, hudDist: d, startT: now,
+  game.R = { ...r, hudDist: d, startT: now, endAt: now + S.sessionMin * 60000,
+    wave: 1, waveHits: 0, finalWave: false,
     score: 0, combo: 0, maxCombo: 0, hits: 0, wrongs: 0, misses: 0, n: 0 };
   game.T = null;
   game.fb = null;
@@ -1031,7 +1046,7 @@ function startRound() {
 
 function newTrial(now) {
   const R = game.R;
-  const kind = R.hits >= R.goal - R.monsters ? 'monster' : 'symbol';
+  const kind = R.waveHits >= R.goal - R.monsters ? 'monster' : 'symbol';
   let specs;
   do { specs = genTargets(S.nTargets); } while (cmdOf(specs[0], kind) === game.lastCmd);
   game.lastCmd = cmdOf(specs[0], kind);
@@ -1059,7 +1074,7 @@ function shoot(res, ctrl) {
   const g = res.obj;
   if (g.userData.spec.correct) {
     T.tHit = now; T.state = 'done';
-    R.combo++; R.maxCombo = Math.max(R.maxCombo, R.combo); R.hits++;
+    R.combo++; R.maxCombo = Math.max(R.maxCombo, R.combo); R.hits++; R.waveHits++;
     const gain = 100 + 20 * Math.min(R.combo - 1, 10);
     R.score += gain;
     game.fb = { text: `${T.kind === 'monster' ? '처치!' : '명중!'} +${gain} EXP`, color: '#9dffb0', until: now + 700 };
@@ -1150,6 +1165,24 @@ function updateFx(now) {
   }
 }
 
+// 웨이브를 깼을 때: 정해진 시간이 지났으면 세션 끝, 아니면 잠깐 쉬고 다음 웨이브.
+// 쉬는 동안(지령이 없을 때)만 알림이 뜨므로 지령~명중 측정에는 들어가지 않는다.
+function waveCleared(now) {
+  const R = game.R;
+  if (R.practice || R.finalWave || now >= R.endAt) { endRound(); return; }
+  const done = R.wave;
+  const avg = (now - R.startT) / done; // 웨이브 하나에 걸린 평균 시간
+  R.wave++; R.waveHits = 0;
+  R.finalWave = now + avg >= R.endAt; // 다음 웨이브가 끝날 때쯤 시간이 다 되면 그게 마지막
+  const nt = Math.min(done, GUN_TIERS.length - 1);
+  const up = nt !== game.gunTier;
+  if (up) { setGunTier(nt); haptic(null, 0.7, 120); }
+  chime([784, 1047, 1319], 0.07, 0.08, 0.3);
+  const msg = `웨이브 ${done} 클리어!` + (up ? ' 리볼버 강화' : '') + (R.finalWave ? ' · 마지막 웨이브' : '');
+  game.fb = { text: msg, color: '#ffd27a', until: now + 2000 };
+  game.nextTrialAt = now + 2200;
+}
+
 function endRound() {
   game.T = null;
   clearTargets();
@@ -1164,20 +1197,17 @@ function endRound() {
   R.stars = starsOf(R);
   const e0 = game.exp, e1 = game.exp + R.score;
   game.exp = e1;
-  let upgraded = false;
   if (!R.practice) {
-    game.stagesCleared++;
     game.starsTotal += R.stars; game.maxStars += 3;
     game.totHits += R.hits; game.totShots += shots;
     game.bestCombo = Math.max(game.bestCombo, R.maxCombo);
-    const nt = Math.min(game.stagesCleared, GUN_TIERS.length - 1);
-    if (nt !== game.gunTier) { upgraded = true; after(1900, () => { setGunTier(nt); haptic(null, 0.7, 120); chime([1175, 1568, 2093], 0.06, 0.06, 0.3); }); }
   }
+  const upgraded = !R.practice && game.gunTier > 0;
   for (let i = 0; i < R.stars; i++) after(240 + i * 360, () => { chime([1047 * 2 ** (i * 4 / 12)], 0, 0.1, 0.35); haptic(null, 0.35, 40); });
   if (levelInfo(e1).lv > levelInfo(e0).lv) after(1500, () => chime([784, 988, 1175, 1568], 0.08, 0.09, 0.4));
   say(R.practice ? 'owlPracticeClear' : `owlClear${R.stars}`, ...(upgraded ? ['owlUpgrade'] : []));
   panel.show({
-    kicker: '스테이지 클리어',
+    kicker: R.practice ? '기초 훈련 끝' : '훈련 클리어',
     title: `${stageName(R)} 클리어!`,
     stars: R.stars,
     stats: [
@@ -1188,8 +1218,8 @@ function endRound() {
     statsH: 92,
     xp: { e0, e1, info: levelInfo },
     anim: true,
-    footerL: `걸린 시간 ${Math.round(R.wallSec)}초`,
-    footerR: upgraded ? `리볼버 강화! ${GUN_TIERS[Math.min(game.stagesCleared, GUN_TIERS.length - 1)].name} 룬` : '',
+    footerL: `걸린 시간 ${Math.floor(R.wallSec / 60)}분 ${Math.round(R.wallSec % 60)}초` + (R.practice ? '' : ` · 웨이브 ${R.wave}개`),
+    footerR: upgraded ? `리볼버: ${GUN_TIERS[game.gunTier].name} 룬` : '',
     buttons: [{
       label: R.practice ? '다음으로' : '모닥불에서 쉬기',
       onClick: () => {
@@ -1219,50 +1249,48 @@ function askScale(q, cb) {
   });
 }
 function nextOrFinish() {
-  if (game.ri < game.rounds.length) showIntro();
-  else askFinals();
+  if (game.ri < game.rounds.length) { showIntro(); return; }
+  // 이번 세션까지 세 조건을 모두 했으면 (이 기기 기록 기준) 선호 질문, 아니면 바로 카드
+  const order = doneSessions(S.pid).map((x) => x.cond).concat(game.cond);
+  const seen = [...new Set(order)];
+  if (['A', 'B', 'C'].every((c) => seen.includes(c))) askFinals(seen);
+  else finish(false);
 }
-function askFinals() {
+function askFinals(seen) {
   game.phase = 'final';
-  const seen = [];
-  for (const r of game.rounds) if (!r.practice && !seen.includes(r.cond)) seen.push(r.cond);
-  const btns = (cb) => seen.map((c, i) => ({ label: `${i + 1}단계`, onClick: () => cb(c) }));
+  const btns = (cb) => seen.map((c, i) => ({ label: `${i + 1}번째 훈련`, onClick: () => cb(c) }));
   say('owlAsk');
   panel.show({
-    kicker: '튜토리얼 정리', title: '마지막 질문 (1/2)', lines: ['어느 단계에서 눈이 가장 편했나요?'],
+    kicker: '세 번의 훈련을 마치며', title: '마지막 질문 (1/2)', lines: ['어느 훈련에서 눈이 가장 편했나요?'],
     buttons: btns((c1) => {
       panel.show({
-        kicker: '튜토리얼 정리', title: '마지막 질문 (2/2)', lines: ['어느 단계가 가장 하기 좋았나요?'],
+        kicker: '세 번의 훈련을 마치며', title: '마지막 질문 (2/2)', lines: ['어느 훈련이 가장 하기 좋았나요?'],
         buttons: btns((c2) => {
-          for (const row of log.rounds) {
-            row.pref_comfort = row.cond === c1 ? 1 : 0;
-            row.pref_play = row.cond === c2 ? 1 : 0;
-          }
+          for (const row of log.rounds) { row.pref_comfort = c1; row.pref_play = c2; }
           log.prefs = { comfort: c1, play: c2 };
           saveSession();
-          finish();
+          finish(true);
         }),
       });
     }),
   });
 }
-function finish() {
+function finish(allDone) {
   game.phase = 'done';
   saveSession();
   chime([659, 880, 1175, 1568], 0.12, 0.1, 0.35);
   haptic(null, 0.8, 200);
-  // 모험가 카드: 세 단계에서 모은 별로 등급과 칭호를 정한다
-  const ratio = game.starsTotal / Math.max(1, game.maxStars);
-  const rank = ratio >= 0.9 ? 'S' : ratio >= 0.7 ? 'A' : ratio >= 0.45 ? 'B' : 'C';
+  // 모험가 카드: 이번 훈련의 별과 정확도로 등급과 칭호를 정한다
+  const acc = game.totShots ? Math.round(game.totHits / game.totShots * 100) : 0;
+  const rank = game.starsTotal >= 3 ? (acc >= 95 ? 'S' : 'A') : game.starsTotal === 2 ? 'B' : 'C';
   const TITLES = { S: '전설의 총잡이', A: '숙련된 총잡이', B: '견습 총잡이', C: '새내기 총잡이' };
-  say('owlBye');
+  say(allDone ? 'owlBye' : 'owlSeeYou');
   panel.show({
-    kicker: '튜토리얼 완료',
+    kicker: `${game.sessionNo}번째 훈련 완료`,
     title: '모험가 카드',
     card: {
       rank, title: TITLES[rank], level: levelInfo(game.exp).lv, exp: game.exp, combo: game.bestCombo,
-      acc: game.totShots ? Math.round(game.totHits / game.totShots * 100) : 0,
-      stars: game.starsTotal, maxStars: game.maxStars,
+      acc, stars: game.starsTotal, maxStars: game.maxStars,
     },
     anim: true,
     footerL: '기록이 저장되었습니다',
@@ -1281,6 +1309,7 @@ function togglePause() {
     clearTargets();
     hud.group.visible = false;
   }
+  from.t = performance.now();
   game.pausedFrom = from;
   game.phase = 'paused';
   panel.show({
@@ -1299,6 +1328,7 @@ function resumeGame() {
   game.phase = from.phase;
   if (from.phase === 'play') {
     panel.hide();
+    game.R.endAt += performance.now() - from.t; // 쉬는 동안은 세션 시간에 넣지 않음
     game.nextTrialAt = performance.now() + 800;
     hud.key = '';
     hud.group.visible = true;
@@ -1335,6 +1365,7 @@ function stopGame() {
   $('menu').hidden = false;
   renderCvs();
   renderHistory();
+  renderNextInfo(true);
 }
 
 // ============================================================
@@ -1344,10 +1375,10 @@ const r1 = (x) => Math.round(x * 10) / 10;
 function logTrial(T, completed, paused = false) {
   const R = game.R;
   log.trials.push({
-    session: game.sessionId, participant: S.pid, order: S.order, mode: game.mode,
+    session: game.sessionId, participant: S.pid, order: S.order, session_no: game.sessionNo, mode: game.mode,
     fps: (game.xrSession && game.xrSession.frameRate) || '',
-    practice: R.practice ? 1 : 0, round_pos: R.pos, cond: R.cond, cond_name: COND[R.cond].name,
-    hud_dist_m: R.hudDist, target_dist_m: S.target, trial: T.n, target_kind: T.kind, command: T.cmd,
+    practice: R.practice ? 1 : 0, cond: R.cond, cond_name: COND[R.cond].name,
+    hud_dist_m: R.hudDist, target_dist_m: S.target, wave: R.wave, trial: T.n, target_kind: T.kind, command: T.cmd,
     target_az_deg: T.specs[0].az, target_el_deg: T.specs[0].el,
     t_in_round_ms: r1(T.tCmd - R.startT),
     read_ms: T.tConfirm ? r1(T.tConfirm - T.tCmd) : '',
@@ -1361,9 +1392,9 @@ function logTrial(T, completed, paused = false) {
 }
 function logRound(R) {
   log.rounds.push({
-    session: game.sessionId, participant: S.pid, order: S.order, mode: game.mode,
-    round_pos: R.pos, cond: R.cond, cond_name: COND[R.cond].name, hud_dist_m: R.hudDist,
-    goal: R.goal, monster_trials: R.monsters, wall_sec: R.wallSec,
+    session: game.sessionId, participant: S.pid, order: S.order, session_no: game.sessionNo, mode: game.mode,
+    cond: R.cond, cond_name: COND[R.cond].name, hud_dist_m: R.hudDist,
+    session_min: S.sessionMin, waves: R.wave, goal_per_wave: R.goal, monsters_per_wave: R.monsters, wall_sec: R.wallSec,
     hits: R.hits, wrong_hits: R.wrongs, misses: R.misses,
     score: R.score, max_combo: R.maxCombo, stars: R.stars, eye_fatigue: R.eye, dizziness: R.dizzy,
     pref_comfort: '', pref_play: '',
@@ -1372,7 +1403,8 @@ function logRound(R) {
 }
 function saveSession() {
   lsSet('hudexp.s.' + game.sessionId, JSON.stringify({
-    sessionId: game.sessionId, settings: S, mode: game.mode, done: game.phase === 'done', log,
+    sessionId: game.sessionId, settings: S, mode: game.mode, cond: game.cond, sessionNo: game.sessionNo,
+    done: game.phase === 'done', log,
   }));
 }
 function listSaved() {
@@ -1387,7 +1419,7 @@ function listSaved() {
 }
 function toCSV(rows) {
   if (!rows.length) return '';
-  const cols = Object.keys(rows[0]);
+  const cols = [...new Set(rows.flatMap((r) => Object.keys(r)))]; // 예전 버전 기록과 열이 달라도 합칠 수 있게
   const esc = (v) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
   return [cols.join(','), ...rows.map((r) => cols.map((c) => esc(r[c])).join(','))].join('\n');
 }
@@ -1402,44 +1434,75 @@ function download(name, text) {
 // 조건별 요약 (연습 제외, 끝낸 시행만)
 const median = (a) => { if (!a.length) return NaN; const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 const fmt = (x) => (Number.isFinite(x) ? Math.round(x) : '–');
-function summaryHTML(sess) {
-  const tr = sess.log.trials.filter((t) => !t.practice && t.completed);
+// 참가자 한 명의 세션들을 합친 조건별 요약
+function summaryHTML(pid) {
+  const sessions = listSaved().filter((x) => x.settings.pid === pid);
+  const trials = sessions.flatMap((x) => x.log.trials).filter((t) => !t.practice && t.completed);
+  const rounds = sessions.flatMap((x) => x.log.rounds);
+  const prefs = sessions.map((x) => x.log.prefs).find(Boolean);
   const rows = ['A', 'B', 'C'].map((c) => {
-    const ts = tr.filter((t) => t.cond === c);
-    const rd = sess.log.rounds.filter((r) => r.cond === c);
+    const ts = trials.filter((t) => t.cond === c), rd = rounds.filter((r) => r.cond === c);
     return `<tr><td>${c} ${COND[c].label}</td><td>${ts.length}</td>
       <td>${fmt(median(ts.map((t) => t.read_ms)))}</td><td>${fmt(median(ts.map((t) => t.aim_ms)))}</td>
-      <td>${ts.reduce((s, t) => s + t.wrong_hits, 0)}</td>
+      <td>${ts.reduce((n, t) => n + t.wrong_hits, 0)}</td>
       <td>${rd.length ? rd.map((r) => r.eye_fatigue).join('/') : '–'}</td>
       <td>${rd.length ? rd.map((r) => r.dizziness).join('/') : '–'}</td></tr>`;
   }).join('');
-  const pref = sess.log.prefs ? `<p class="note">가장 편했던 단계: ${sess.log.prefs.comfort} · 가장 하기 좋았던 단계: ${sess.log.prefs.play}</p>` : '';
-  return `<p class="note">${sess.settings.pid} · 순서 ${sess.settings.order} · ${sess.sessionId}</p>
+  const pref = prefs ? `<p class="note">가장 편했던 조건: ${prefs.comfort} · 가장 하기 좋았던 조건: ${prefs.play}</p>` : '';
+  return `<p class="note"><b>${pid}</b> · 이 기기에 저장된 세션 ${sessions.length}개를 합친 결과</p>
     <table><thead><tr><th>조건</th><th>시행</th><th>읽기 중앙값(ms)</th><th>조준 중앙값(ms)</th><th>오답</th><th>눈 피로</th><th>어지러움</th></tr></thead>
     <tbody>${rows}</tbody></table>${pref}`;
 }
 function renderCvs() {
   const last = listSaved()[0];
   $('resultsCard').hidden = !last;
-  if (last) $('summary').innerHTML = summaryHTML(last);
+  if (last) $('summary').innerHTML = summaryHTML(last.settings.pid);
 }
+// 참가자별로 묶어서 보여 주고, 참가자 전체 CSV(세션 합침)와 세션별 CSV를 내려받는다
 function renderHistory() {
   const list = listSaved();
   const box = $('history');
   if (!list.length) { box.textContent = '아직 없음'; return; }
-  box.innerHTML = list.map((s, i) => `<div class="hist-item">
-      <div class="meta"><b>${s.settings.pid}</b> · ${s.settings.order} · ${s.mode === 'vr' ? 'VR' : '브라우저'} · ${s.sessionId}
-        · 시행 ${s.log.trials.length}개 · ${s.done ? '완료' : '중단'}</div>
-      <div class="btns"><button class="small" data-i="${i}" data-k="trials">시행 CSV</button>
-        <button class="small" data-i="${i}" data-k="rounds">스테이지 CSV</button></div></div>`).join('');
+  const pids = [...new Set(list.map((x) => x.settings.pid))];
+  box.innerHTML = pids.map((pid) => {
+    const ss = list.filter((x) => x.settings.pid === pid);
+    return `<div class="hist-item"><div class="meta"><b>${pid}</b> · 세션 ${ss.length}개 (합친 파일)</div>
+      <div class="btns"><button class="small" data-pid="${pid}" data-k="trials">시행 CSV</button>
+        <button class="small" data-pid="${pid}" data-k="rounds">세션 CSV</button></div></div>` +
+      ss.map((x) => `<div class="hist-item" style="padding-left:14px">
+        <div class="meta">${x.sessionNo ? x.sessionNo + '번째' : '예전'} 세션 · 조건 ${x.cond || '여러 개'} · ${x.mode === 'vr' ? 'VR' : '브라우저'} · ${x.sessionId}
+          · 시행 ${x.log.trials.length}개 · ${x.done ? '완료' : '중단'}</div>
+        <div class="btns"><button class="small" data-id="${x.sessionId}" data-k="trials">시행</button>
+          <button class="small" data-id="${x.sessionId}" data-k="rounds">세션</button></div></div>`).join('');
+  }).join('');
   box.onclick = (e) => {
     const b = e.target.closest('button');
     if (!b) return;
-    const s = list[+b.dataset.i];
-    const rows = b.dataset.k === 'trials' ? s.log.trials : s.log.rounds;
+    const pick = (x) => (b.dataset.k === 'trials' ? x.log.trials : x.log.rounds);
+    let rows, name;
+    if (b.dataset.pid) {
+      const ss = list.filter((x) => x.settings.pid === b.dataset.pid).reverse();
+      rows = ss.flatMap(pick);
+      const prefs = ss.map((x) => x.log.prefs).find(Boolean);
+      if (b.dataset.k === 'rounds' && prefs) rows = rows.map((r) => ({ ...r, pref_comfort: prefs.comfort, pref_play: prefs.play }));
+      name = `${b.dataset.pid}_${b.dataset.k}_all.csv`;
+    } else {
+      const x = list.find((y) => y.sessionId === b.dataset.id);
+      rows = pick(x);
+      name = `${x.settings.pid}_${x.cond || ''}_${b.dataset.k}_${x.sessionId}.csv`;
+    }
     if (!rows.length) { $('status').textContent = '내려받을 기록이 없습니다.'; return; }
-    download(`${s.settings.pid}_${s.settings.order}_${b.dataset.k}_${s.sessionId}.csv`, toCSV(rows));
+    download(name, toCSV(rows));
   };
+}
+// 메뉴: 이 참가자의 다음 세션 안내. 참가자가 바뀌면 첫 세션에만 기초 훈련을 켠다.
+function renderNextInfo(setPractice) {
+  const pid = $('f_pid').value.trim() || 'P', order = $('f_order').value, cond = $('f_cond').value;
+  const plan = planNext(pid, order, cond);
+  const doneTxt = plan.done.length ? plan.done.map((x) => x.cond).join(' → ') : '없음';
+  const next = plan.auto ? `${plan.no}번째 세션 = 조건 ${plan.cond} (${COND[plan.cond].label})` : '세 조건을 모두 마쳤습니다';
+  $('nextInfo').innerHTML = `이 기기에서 <b>${pid}</b>가 마친 세션: ${doneTxt}. 이번은 <b>${cond === 'auto' ? next : `${plan.no}번째 세션 = 조건 ${cond} (직접 고름)`}</b>.`;
+  if (setPractice) $('f_practice').checked = plan.done.length === 0;
 }
 
 // ============================================================
@@ -1447,7 +1510,8 @@ function renderHistory() {
 // ============================================================
 function hudState(now) {
   const R = game.R, T = game.T;
-  const st = { kills: R.hits, goal: R.goal, score: R.score, combo: R.combo };
+  const st = { kills: R.waveHits, goal: R.goal, score: R.score, combo: R.combo,
+    wave: R.practice ? '' : R.finalWave ? '마지막 웨이브' : `웨이브 ${R.wave}` };
   const fb = game.fb && now < game.fb.until ? game.fb : null;
   if (T) {
     if (T.state === 'read') { st.cmd = T.cmd; st.prompt = game.mode === 'vr' ? 'A/X 버튼으로 확인' : 'Space로 확인'; }
@@ -1469,7 +1533,7 @@ function loop() {
 
   if (game.phase === 'starting' && --game.startFrames <= 0) { anchorField(); showWeapons(); }
   if (game.phase === 'play' && !game.T && now >= game.nextTrialAt) {
-    if (game.R.hits >= game.R.goal) endRound();
+    if (game.R.waveHits >= game.R.goal) waveCleared(now);
     else newTrial(now);
   }
   runTimers(now);
@@ -1543,6 +1607,10 @@ $('btnDesk').onclick = async () => { await fontsReady; initAudio(); startSession
 
 (async () => {
   fillForm();
+  renderNextInfo(false);
+  $('f_pid').addEventListener('input', () => renderNextInfo(true));
+  $('f_order').addEventListener('change', () => renderNextInfo(false));
+  $('f_cond').addEventListener('change', () => renderNextInfo(false));
   renderCvs();
   renderHistory();
   anchorField();

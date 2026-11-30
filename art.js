@@ -197,9 +197,14 @@ export function drawQuest(c, W, H, st) {
   const y = 75;
   drawIcon(c, 'target', 74, y, 46);
   c.textAlign = 'left'; c.fillText(`${st.kills} / ${st.goal}`, 108, y);
+  if (st.wave) {
+    const kw = c.measureText(`${st.kills} / ${st.goal}`).width;
+    c.font = `700 30px ${FONT}`; c.fillStyle = '#e6c36a'; c.fillText(st.wave, 108 + kw + 16, y + 2);
+    c.font = `700 40px ${FONT}`; c.fillStyle = '#f4e8cc';
+  }
   const exp = `EXP ${st.score}`;
   const ew = c.measureText(exp).width;
-  const ex = W / 2 + 24;
+  const ex = W / 2 + 70;
   drawIcon(c, 'gem', ex - ew / 2 - 32, y, 40);
   c.textAlign = 'center'; c.fillStyle = '#f4e8cc'; c.fillText(exp, ex, y);
   const cb = `콤보 ${st.combo}`;
