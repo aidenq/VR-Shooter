@@ -3,12 +3,39 @@ import {
   DEG, initArt, TX, buildWorld, canvasTex, drawQuest, drawPanel,
   makeShield, makeMonster, makeGun, makeMarker, makeHalo, makeBurst, makeFloatText,
   makeDisplayWeapon, dimModel, makePedestal, makeWeaponLabel, makeTitlePlane, makeVoidDust, drawSubtitle,
+  makeOwl, makeBubble,
 } from './art.js';
 
-// 더빙 대사. 음성 파일을 demo/audio/ 에 넣으면 자막과 함께 재생되고, 파일이 없으면 자막만 뜬다.
+// 더빙 대사. 음성 파일을 demo/audio/ 에 넣으면 재생되고, 파일이 없으면 글자만 뜬다.
+// '안내'는 HUD 자막, '부엉 교관'은 부엉이 옆 말풍선으로 나온다.
+// 부엉 교관은 시행 사이(안내판·클리어·설문 화면)에만 말한다. 지령~명중 구간에는 말하지 않는다.
+const OWL = '부엉 교관';
 const VOICES = {
   toTraining: { file: 'audio/to_training.mp3', speaker: '안내', text: '훈련장으로 이동합니다.' },
+  owlHello: { file: 'audio/owl_hello.mp3', speaker: OWL, text: '어서 와, 총잡이! 나는 이 훈련장의 교관 부엉이야.' },
+  owlHowTo: { file: 'audio/owl_howto.mp3', speaker: OWL, text: '퀘스트 창의 목표를 읽고, 그 적만 정확히 쏘면 돼!' },
+  owlStage1: { file: 'audio/owl_stage1.mp3', speaker: OWL, text: '훈련 1단계! 준비됐지?' },
+  owlStageMid: { file: 'audio/owl_stage_mid.mp3', speaker: OWL, text: '좋아, 다음 단계다. 집중해!' },
+  owlStageLast: { file: 'audio/owl_stage_last.mp3', speaker: OWL, text: '마지막 단계! 실력을 보여 줘!' },
+  owlPracticeClear: { file: 'audio/owl_practice_clear.mp3', speaker: OWL, text: '좋아, 기본은 익혔군! 이제 진짜 훈련이다.' },
+  owlClear3: { file: 'audio/owl_clear3.mp3', speaker: OWL, text: '완벽해! 타고난 총잡이야!' },
+  owlClear2: { file: 'audio/owl_clear2.mp3', speaker: OWL, text: '훌륭해! 조금만 더 정확하게!' },
+  owlClear1: { file: 'audio/owl_clear1.mp3', speaker: OWL, text: '괜찮아, 다음엔 더 잘할 거야.' },
+  owlUpgrade: { file: 'audio/owl_upgrade.mp3', speaker: OWL, text: '네 리볼버가 한층 강해졌어!' },
+  owlRest: { file: 'audio/owl_rest.mp3', speaker: OWL, text: '모닥불 앞에서 잠깐 쉬어 가자.' },
+  owlAsk: { file: 'audio/owl_ask.mp3', speaker: OWL, text: '마지막으로 몇 가지만 물어볼게.' },
+  owlBye: { file: 'audio/owl_bye.mp3', speaker: OWL, text: '튜토리얼 끝! 이제 진짜 모험을 떠나 보자!' },
 };
+const MUSIC_FILE = 'audio/bgm.mp3'; // 있으면 이 음악을 반복 재생, 없으면 코드로 만든 잔잔한 음악
+
+// 보상: 레벨 기준 경험치, 단계를 깰 때마다 강해지는 리볼버 룬 색
+const LEVELS = [0, 500, 1500, 3000, 5000, 7500, 10500, 14000];
+const GUN_TIERS = [
+  { color: 0x5ff2ff, name: '청록' },
+  { color: 0xb36bff, name: '보라' },
+  { color: 0xffc84a, name: '황금' },
+  { color: 0xff5a7a, name: '진홍' },
+];
 
 // ============================================================
 // 상수
@@ -56,14 +83,14 @@ const DEFAULTS = {
   pid: 'P1', order: 'ABC',
   near: 0.7, focal: 1.4, target: 6,
   stageKills: 12, roundsPer: 1, practice: true, practiceKills: 6, monsterKills: 3,
-  hudAngle: 20, hudDown: 10, nTargets: 4, targetAngle: 5, itiMs: 400, keepCmd: true, hideHud: true,
+  hudAngle: 20, hudDown: 10, nTargets: 4, targetAngle: 5, itiMs: 400, keepCmd: true, hideHud: true, music: true,
 };
 const FIELDS = [
   ['pid', 'text'], ['order', 'text'],
   ['near', 'num'], ['focal', 'num'], ['target', 'num'],
   ['stageKills', 'num'], ['roundsPer', 'num'], ['practice', 'check'], ['practiceKills', 'num'], ['monsterKills', 'num'],
   ['hudAngle', 'num'], ['hudDown', 'num'], ['nTargets', 'num'], ['targetAngle', 'num'],
-  ['itiMs', 'num'], ['keepCmd', 'check'], ['hideHud', 'check'],
+  ['itiMs', 'num'], ['keepCmd', 'check'], ['hideHud', 'check'], ['music', 'check'],
 ];
 function lsGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
 function lsSet(k, v) { try { localStorage.setItem(k, v); } catch { /* 저장 불가 */ } }
@@ -408,6 +435,8 @@ const panel = (() => {
     const bw = Math.min(360, (W - 2 * pad - gap * (n - 1)) / n);
     let x = (W - (bw * n + gap * (n - 1))) / 2;
     p.rects = b.map(() => { const r = { x, y, w: bw, h: bh }; x += bw + gap; return r; });
+    p.animT0 = performance.now(); // 별·경험치·카드 애니메이션 시작
+    if (spec.anim) spec._k = 0;
     p.draw();
     if (!mesh.visible) p.t0 = performance.now(); // 새로 나타날 때만 살짝 커지며 등장
     mesh.visible = true;
@@ -435,6 +464,10 @@ const panel = (() => {
     const k = Math.min(1, (now - p.t0) / 180), e = 1 - (1 - k) ** 3;
     mesh.scale.setScalar(0.92 + 0.08 * e);
     mesh.material.opacity = e;
+    if (p.spec && p.spec.anim && p.spec._k < 1) {
+      p.spec._k = Math.min(1, (now - p.animT0) / 1800);
+      p.draw();
+    }
   };
   return p;
 })();
@@ -445,6 +478,57 @@ function placePanel() {
   panel.mesh.position.set(h.pos.x - Math.sin(h.yaw) * d, h.pos.y - 0.05, h.pos.z - Math.cos(h.yaw) * d);
   panel.mesh.rotation.set(0, h.yaw, 0);
   panel.mesh.updateMatrixWorld(true);
+}
+
+// ============================================================
+// 부엉 교관: 안내판 왼쪽에 떠서 말풍선으로 말한다. 사격하는 동안에는 사라진다.
+// ============================================================
+const owl = (() => {
+  const o = makeOwl(), bubble = makeBubble();
+  const group = new THREE.Group();
+  o.root.scale.setScalar(1.1);
+  bubble.mesh.position.set(0, 0.36, 0);
+  bubble.mesh.visible = false;
+  group.add(o.root, bubble.mesh);
+  group.visible = false;
+  scene.add(group);
+  return { group, ...o, bubble, talkUntil: 0, shown: false, appearT: 0 };
+})();
+const OWL_PHASES = ['intro', 'clear', 'survey', 'final', 'done', 'paused'];
+function placeOwl() {
+  const h = headPose(), a = h.yaw + 34 * DEG, d = 1.4;
+  owl.group.position.set(h.pos.x - Math.sin(a) * d, h.pos.y - 0.14, h.pos.z - Math.cos(a) * d);
+  owl.group.rotation.set(0, a, 0);
+  owl.group.updateMatrixWorld(true);
+}
+function owlSay(speaker, text, ms) {
+  owl.bubble.draw(speaker, text);
+  owl.bubble.mesh.visible = true;
+  owl.talkUntil = performance.now() + ms;
+}
+function owlQuiet() { owl.bubble.mesh.visible = false; owl.talkUntil = 0; }
+function updateOwl(now) {
+  const want = game.gunEquipped && OWL_PHASES.includes(game.phase);
+  if (want && !owl.shown) {
+    owl.shown = true; owl.appearT = now;
+    placeOwl();
+    owl.group.visible = true;
+    addFxObj(makeBurst(owl.group.position.clone(), 0xffe0a0, 0.12, now));
+    sweep('sine', 600, 1400, 0.2, 0.05);
+  } else if (!want && owl.shown) {
+    owl.shown = false;
+    owl.group.visible = false;
+    owlQuiet();
+  }
+  if (!owl.group.visible) return;
+  owl.root.scale.setScalar(1.1 * Math.max(0.001, ease((now - owl.appearT) / 350)));
+  const talking = now < owl.talkUntil;
+  if (!talking && owl.bubble.mesh.visible) owl.bubble.mesh.visible = false;
+  owl.body.position.y = Math.sin(now * 0.0025) * 0.02 + (talking ? Math.abs(Math.sin(now * 0.018)) * 0.012 : 0);
+  owl.body.rotation.z = Math.sin(now * 0.0017) * 0.06;
+  const flap = talking ? 0.25 + 0.35 * Math.abs(Math.sin(now * 0.012)) : 0.1 + 0.08 * Math.sin(now * 0.004);
+  owl.wings[0].rotation.z = -flap;
+  owl.wings[1].rotation.z = flap;
 }
 
 // ============================================================
@@ -475,29 +559,135 @@ function beep(freq, dur = 0.08, type = 'sine', vol = 0.12, delay = 0) {
 function chime(freqs, step = 0.07, vol = 0.1, dur = 0.22) {
   freqs.forEach((f, i) => { beep(f, dur, 'sine', vol, i * step); beep(f * 2, dur * 0.7, 'sine', vol * 0.25, i * step); });
 }
-// 더빙: 파일을 미리 받아 두고, 재생할 때 자막(HUD)도 함께 띄운다
+// 더빙: 파일을 미리 받아 두고, 재생할 때 글자(HUD 자막 또는 말풍선)도 함께 띄운다
 const voiceBuf = {};
+let musicBuf;
+async function fetchAudio(file) {
+  try {
+    const r = await fetch(file, { cache: 'no-store' });
+    if (r.ok) return await actx.decodeAudioData(await r.arrayBuffer());
+  } catch { /* 파일 없음 */ }
+  return null;
+}
 async function loadVoices() {
   if (!actx) return;
+  if (musicBuf === undefined) { musicBuf = null; musicBuf = await fetchAudio(MUSIC_FILE); }
   for (const [k, v] of Object.entries(VOICES)) {
     if (k in voiceBuf) continue;
     voiceBuf[k] = null;
-    try {
-      const r = await fetch(v.file, { cache: 'no-store' });
-      if (r.ok) voiceBuf[k] = await actx.decodeAudioData(await r.arrayBuffer());
-    } catch { /* 파일 없음: 자막만 */ }
+    voiceBuf[k] = await fetchAudio(v.file);
   }
 }
+let voiceSrc = null, voiceToken = 0;
 function playVoice(key) {
   const v = VOICES[key], buf = voiceBuf[key];
-  let ms = Math.max(1800, v.text.length * 160);
+  let ms = Math.max(1800, v.text.length * 140);
+  if (voiceSrc) { try { voiceSrc.stop(); } catch { /* 이미 끝남 */ } voiceSrc = null; }
   if (actx && buf) {
     const src = actx.createBufferSource();
     src.buffer = buf; src.connect(actx.destination); src.start();
+    voiceSrc = src;
     ms = buf.duration * 1000 + 300;
   }
-  game.subtitle = { speaker: v.speaker, text: v.text, until: performance.now() + ms };
+  if (v.speaker === OWL) owlSay(v.speaker, v.text, ms);
+  else game.subtitle = { speaker: v.speaker, text: v.text, until: performance.now() + ms };
   return ms;
+}
+// 여러 대사를 차례로. 새로 부르거나 hush() 하면 앞의 순서는 끊긴다.
+function say(...keys) {
+  const token = ++voiceToken;
+  const run = (i) => {
+    if (token !== voiceToken || i >= keys.length) return;
+    const ms = playVoice(keys[i]);
+    after(ms + 200, () => run(i + 1));
+  };
+  run(0);
+}
+function hush() {
+  voiceToken++;
+  if (voiceSrc) { try { voiceSrc.stop(); } catch { /* 이미 끝남 */ } voiceSrc = null; }
+  owlQuiet();
+}
+
+// 효과음: 표적 종류마다 다른 소리
+function sweep(type, f0, f1, dur, vol, delay = 0, vib = 0) {
+  if (!actx) return;
+  const t = actx.currentTime + delay;
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  if (vib) {
+    const l = actx.createOscillator(), lg = actx.createGain();
+    l.frequency.value = vib; lg.gain.value = f0 * 0.05;
+    l.connect(lg).connect(o.frequency); l.start(t); l.stop(t + dur + 0.05);
+  }
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(actx.destination); o.start(t); o.stop(t + dur + 0.05);
+}
+const HIT_SFX = {
+  symbol: () => { beep(2350, 0.28, 'sine', 0.06); beep(3520, 0.2, 'sine', 0.035); sweep('triangle', 900, 300, 0.06, 0.08); },
+  slime: () => { sweep('sine', 260, 900, 0.1, 0.14); sweep('sine', 900, 500, 0.12, 0.07, 0.1); },
+  bat: () => { sweep('square', 1600, 2700, 0.05, 0.035); sweep('square', 2500, 1800, 0.06, 0.03, 0.06); },
+  mushroom: () => { sweep('triangle', 700, 240, 0.18, 0.14); },
+  ghost: () => { sweep('sine', 900, 260, 0.5, 0.09, 0, 8); },
+};
+
+// 배경 음악: 세 단계 모두 같은 음악이 계속 흐른다 (조건마다 다르지 않음)
+const music = { on: false, gain: null, next: 0, bar: 0, src: null };
+const BAR = 4.8;
+const PROG = [[57, 60, 64], [53, 57, 60], [48, 52, 55], [55, 59, 62]]; // Am F C G
+const mtof = (m) => 440 * 2 ** ((m - 69) / 12);
+function musicStart() {
+  if (!actx || music.on || !S.music) return;
+  music.on = true;
+  const t = actx.currentTime;
+  music.gain = actx.createGain();
+  music.gain.gain.setValueAtTime(0.0001, t); music.gain.gain.exponentialRampToValueAtTime(0.8, t + 3);
+  const lp = actx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2600;
+  music.gain.connect(lp).connect(actx.destination);
+  if (musicBuf) {
+    const s = actx.createBufferSource(), g = actx.createGain();
+    s.buffer = musicBuf; s.loop = true; g.gain.value = 0.35;
+    s.connect(g).connect(music.gain); s.start(); music.src = s;
+  } else { music.next = t + 0.2; music.bar = 0; }
+}
+function musicStop() {
+  if (!music.on) return;
+  music.on = false;
+  const g = music.gain, src = music.src, t = actx.currentTime;
+  g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(Math.max(0.0001, g.gain.value), t); g.gain.exponentialRampToValueAtTime(0.0001, t + 1.2);
+  setTimeout(() => { try { if (src) src.stop(); } catch { /* 끝남 */ } g.disconnect(); }, 1500);
+  music.src = null;
+}
+function mnote(t, freq, dur, vol, type = 'sine', attack = 0.02, detune = 0) {
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.type = type; o.frequency.value = freq; o.detune.value = detune;
+  g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + attack); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(music.gain); o.start(t); o.stop(t + dur + 0.05);
+}
+function musicTick() {
+  if (!music.on || music.src || !actx) return;
+  while (music.next < actx.currentTime + 1.2) {
+    const t = music.next, ch = PROG[music.bar % PROG.length];
+    for (const m of ch) { mnote(t, mtof(m), BAR + 0.6, 0.02, 'triangle', 1.2, -6); mnote(t, mtof(m), BAR + 0.6, 0.02, 'triangle', 1.2, 6); }
+    mnote(t, mtof(ch[0] - 24), BAR, 0.05, 'sine', 0.3);
+    [0, 1, 2, 1, 2, 3, 2, 1].forEach((a, k) => mnote(t + k * BAR / 8, mtof(a === 3 ? ch[0] + 24 : ch[a] + 12), 0.7, 0.016, 'sine', 0.01));
+    if (music.bar % 2) mnote(t + BAR * 0.75, mtof(ch[2] + 24), 1.4, 0.01, 'sine', 0.01);
+    music.next += BAR; music.bar++;
+  }
+}
+
+// 컨트롤러 진동 (지원하지 않으면 조용히 넘어감)
+function haptic(ctrl, intensity, ms) {
+  for (const c of ctrl ? [ctrl] : controllers) {
+    const gp = c.userData.src && c.userData.src.gamepad;
+    if (!gp) continue;
+    try {
+      const h = gp.hapticActuators && gp.hapticActuators[0];
+      if (h && h.pulse) h.pulse(intensity, ms);
+      else if (gp.vibrationActuator) gp.vibrationActuator.playEffect('dual-rumble', { duration: ms, strongMagnitude: intensity, weakMagnitude: intensity });
+    } catch { /* 진동 없음 */ }
+  }
 }
 function bang() {
   if (!actx || !noiseBuf) return;
@@ -580,6 +770,8 @@ function pollButtons() {
   }
 }
 
+const WHITE = new THREE.Color(0xffffff);
+const gunTierColor = new THREE.Color(GUN_TIERS[0].color);
 function updateRays(now) {
   let hover = -1, weapon = null;
   if (game.mode === 'vr') {
@@ -600,10 +792,16 @@ function updateRays(now) {
         ret.material.color.set(res.kind === 'target' || res.kind === 'weapon' ? 0xffffff : 0xffd98a);
       }
       if (res && res.kind === 'panel') hover = panel.pick(res.uv);
+      // 가리키는 버튼·무기가 바뀌면 살짝 진동
+      const hk = !res ? '' : res.kind === 'panel' ? 'p' + panel.pick(res.uv) : res.kind === 'weapon' ? 'w' + res.item.label : '';
+      if (hk !== c.userData.hoverKey) { c.userData.hoverKey = hk; if (hk && hk !== 'p-1') haptic(c, 0.12, 12); }
+      // 리볼버 룬 보석: 단계를 깰수록 색이 바뀐다
       const gem = c.userData.gun.userData;
       const s = 0.5 + 0.5 * Math.sin(now * 0.004 + controllers.indexOf(c));
-      gem.gem.color.setRGB(0.3 + 0.4 * s, 0.9 + 0.1 * s, 1);
+      gem.gem.color.copy(gunTierColor).lerp(WHITE, 0.15 + 0.3 * s);
+      gem.glow.material.color.copy(gunTierColor);
       gem.glow.material.opacity = 0.35 + 0.35 * s;
+      gem.flash.material.color.copy(gunTierColor).lerp(WHITE, 0.55);
     }
   } else if (game.mode === 'desktop' && mouse.inside) {
     raycaster.setFromCamera(mouse.ndc, camera);
@@ -666,18 +864,19 @@ function onShoot(rc, ctrl) {
   if (!game.mode) return;
   const res = castScene(rc);
   if (panel.mesh.visible) {
-    if (res && res.kind === 'panel') panel.click(panel.pick(res.uv));
+    if (res && res.kind === 'panel') { haptic(ctrl, 0.3, 25); panel.click(panel.pick(res.uv)); }
     return;
   }
   if (game.phase === 'weapon') {
-    if (res && res.kind === 'weapon') chooseWeapon(res.item);
+    if (res && res.kind === 'weapon') chooseWeapon(res.item, ctrl);
     return;
   }
   if (game.phase === 'play' && game.T && game.T.state === 'aim') {
     bang();
+    haptic(ctrl, 0.45, 35);
     if (ctrl) recoil(ctrl.userData.gun, performance.now());
   }
-  if (game.phase === 'play') shoot(res);
+  if (game.phase === 'play') shoot(res, ctrl);
 }
 function onConfirm() {
   if (game.phase === 'play') confirmCmd();
@@ -724,6 +923,9 @@ function startSession(mode) {
   game.gunEquipped = false;
   game.subtitle = null;
   timers.length = 0;
+  // 보상 상태 (경험치·레벨·별·리볼버 강화)
+  Object.assign(game, { exp: 0, stagesCleared: 0, starsTotal: 0, maxStars: 0, totHits: 0, totShots: 0, bestCombo: 0 });
+  setGunTier(0);
   // 무기를 고를 때는 배경 없는 어두운 공간
   decor.visible = false;
   markerGroup.visible = false;
@@ -747,11 +949,12 @@ function showWeapons() {
   armory.title.draw('무기를 고르세요', weaponHint());
   armory.group.visible = true;
 }
-function chooseWeapon(it) {
+function chooseWeapon(it, ctrl) {
   const now = performance.now();
   if (it.locked) {
     it.shakeT = now;
     beep(180, 0.14, 'square', 0.05);
+    haptic(ctrl, 0.5, 120);
     armory.title.draw('무기를 고르세요', '아직 잠긴 무기예요. 총을 골라 보세요.', true);
     after(2200, () => { if (game.phase === 'weapon') armory.title.draw('무기를 고르세요', weaponHint()); });
     return;
@@ -760,6 +963,7 @@ function chooseWeapon(it) {
   armory.chosen = it; armory.t0 = now;
   armory.title.draw('마법 리볼버', '룬이 새겨진 총을 손에 넣었습니다');
   chime([784, 1047, 1568], 0.08, 0.1, 0.45);
+  haptic(ctrl, 1.0, 160);
   // 고른 무기 연출 → 더빙(지금은 자막) → 암전 → 훈련장
   after(800, () => {
     const ms = playVoice('toTraining');
@@ -772,6 +976,8 @@ function chooseWeapon(it) {
         game.gunEquipped = true;
         anchorField();
         fadeTo(0, 700);
+        musicStart();
+        haptic(null, 0.6, 80); // 손에 총이 쥐어지는 느낌
         after(350, showIntro);
       });
     });
@@ -783,9 +989,11 @@ function showIntro() {
   hud.group.visible = false;
   const r = game.rounds[game.ri];
   const total = game.rounds.filter((x) => !x.practice).length;
+  if (r.practice) say('owlHello', 'owlHowTo');
+  else say(r.pos === 1 ? 'owlStage1' : r.pos === total ? 'owlStageLast' : 'owlStageMid');
   const lines = r.practice
     ? [
-      '교관: 퀘스트 창에 목표가 뜨면 읽어라.',
+      '퀘스트 창에 목표가 뜨면 읽으세요.',
       `읽었으면 ${confirmKey()}, 나타난 적 중 목표를 ${shootKey()}!`,
       `목표 ${r.goal}개를 맞히면 끝. 마지막엔 몬스터도 나온다.`,
       `일시정지: ${pauseKey()}`,
@@ -804,6 +1012,7 @@ function showIntro() {
 }
 
 function startRound() {
+  hush(); // 사격하는 동안에는 교관이 말하지 않는다
   panel.hide();
   anchorField();
   const r = game.rounds[game.ri];
@@ -840,7 +1049,7 @@ function confirmCmd() {
   beep(660, 0.05, 'triangle', 0.06);
 }
 
-function shoot(res) {
+function shoot(res, ctrl) {
   const T = game.T, R = game.R;
   if (!T) return;
   if (T.state === 'read') { T.early++; return; }
@@ -854,7 +1063,9 @@ function shoot(res) {
     const gain = 100 + 20 * Math.min(R.combo - 1, 10);
     R.score += gain;
     game.fb = { text: `${T.kind === 'monster' ? '처치!' : '명중!'} +${gain} EXP`, color: '#9dffb0', until: now + 700 };
-    chime(T.kind === 'monster' ? [784, 1175] : [1047, 1568], 0.05, 0.09, 0.18);
+    HIT_SFX[T.kind === 'monster' ? MONSTERS[g.userData.spec.s].k : 'symbol']();
+    beep(880 * 2 ** (Math.min(R.combo, 12) / 12), 0.16, 'sine', 0.05, 0.06); // 콤보가 쌓일수록 높아지는 소리
+    haptic(ctrl, 0.9, 80);
     popAndClear(g, gain, now);
     logTrial(T, true);
     game.T = null;
@@ -863,8 +1074,28 @@ function shoot(res) {
     T.wrong++; R.wrongs++; R.combo = 0;
     game.fb = { text: '목표가 아니에요!', color: '#ff8b7b', until: now + 600 };
     beep(160, 0.18, 'sawtooth', 0.06);
+    haptic(ctrl, 0.6, 150);
     flash(g, now);
   }
+}
+
+// 보상 계산
+function levelInfo(e) {
+  let lv = 1;
+  while (lv < LEVELS.length && e >= LEVELS[lv]) lv++;
+  const lo = LEVELS[lv - 1], hi = LEVELS[lv] ?? lo + 4000;
+  return { lv, frac: Math.min(1, (e - lo) / (hi - lo)) };
+}
+// 별: 정확도(맞힌 수 ÷ 쏜 수)와 최대 콤보로만 매긴다 (속도는 보지 않음)
+function starsOf(R) {
+  const shots = R.hits + R.wrongs + R.misses, acc = shots ? R.hits / shots : 0;
+  if (acc >= 0.9 && R.maxCombo >= Math.ceil(R.goal * 0.6)) return 3;
+  if (acc >= 0.75) return 2;
+  return 1;
+}
+function setGunTier(t) {
+  game.gunTier = t;
+  gunTierColor.set(GUN_TIERS[t].color);
 }
 
 // 효과
@@ -927,20 +1158,44 @@ function endRound() {
   const R = game.R;
   R.wallSec = r1((performance.now() - R.startT) / 1000);
   game.phase = 'clear';
+  // 별, 경험치, 리볼버 강화
+  const shots = R.hits + R.wrongs + R.misses;
+  const acc = shots ? Math.round(R.hits / shots * 100) : 0;
+  R.stars = starsOf(R);
+  const e0 = game.exp, e1 = game.exp + R.score;
+  game.exp = e1;
+  let upgraded = false;
+  if (!R.practice) {
+    game.stagesCleared++;
+    game.starsTotal += R.stars; game.maxStars += 3;
+    game.totHits += R.hits; game.totShots += shots;
+    game.bestCombo = Math.max(game.bestCombo, R.maxCombo);
+    const nt = Math.min(game.stagesCleared, GUN_TIERS.length - 1);
+    if (nt !== game.gunTier) { upgraded = true; after(1900, () => { setGunTier(nt); haptic(null, 0.7, 120); chime([1175, 1568, 2093], 0.06, 0.06, 0.3); }); }
+  }
+  for (let i = 0; i < R.stars; i++) after(240 + i * 360, () => { chime([1047 * 2 ** (i * 4 / 12)], 0, 0.1, 0.35); haptic(null, 0.35, 40); });
+  if (levelInfo(e1).lv > levelInfo(e0).lv) after(1500, () => chime([784, 988, 1175, 1568], 0.08, 0.09, 0.4));
+  say(R.practice ? 'owlPracticeClear' : `owlClear${R.stars}`, ...(upgraded ? ['owlUpgrade'] : []));
   panel.show({
     kicker: '스테이지 클리어',
     title: `${stageName(R)} 클리어!`,
+    stars: R.stars,
     stats: [
-      { label: '걸린 시간', value: `${Math.round(R.wallSec)}초` },
-      { label: '경험치', value: R.score },
+      { label: '정확도', value: `${acc}%` },
       { label: '최대 콤보', value: R.maxCombo },
+      { label: '경험치', value: `+${R.score}` },
     ],
-    footerL: `빗나간 사격 ${R.wrongs + R.misses}`,
+    statsH: 92,
+    xp: { e0, e1, info: levelInfo },
+    anim: true,
+    footerL: `걸린 시간 ${Math.round(R.wallSec)}초`,
+    footerR: upgraded ? `리볼버 강화! ${GUN_TIERS[Math.min(game.stagesCleared, GUN_TIERS.length - 1)].name} 룬` : '',
     buttons: [{
       label: R.practice ? '다음으로' : '모닥불에서 쉬기',
       onClick: () => {
         if (R.practice) { game.ri++; nextOrFinish(); return; }
         game.phase = 'survey';
+        say('owlRest');
         askScale('지금 눈이 얼마나 피로한가요?', (eye) => {
           R.eye = eye;
           askScale('지금 얼마나 어지러운가요?', (dz) => {
@@ -972,6 +1227,7 @@ function askFinals() {
   const seen = [];
   for (const r of game.rounds) if (!r.practice && !seen.includes(r.cond)) seen.push(r.cond);
   const btns = (cb) => seen.map((c, i) => ({ label: `${i + 1}단계`, onClick: () => cb(c) }));
+  say('owlAsk');
   panel.show({
     kicker: '튜토리얼 정리', title: '마지막 질문 (1/2)', lines: ['어느 단계에서 눈이 가장 편했나요?'],
     buttons: btns((c1) => {
@@ -994,11 +1250,21 @@ function finish() {
   game.phase = 'done';
   saveSession();
   chime([659, 880, 1175, 1568], 0.12, 0.1, 0.35);
+  haptic(null, 0.8, 200);
+  // 모험가 카드: 세 단계에서 모은 별로 등급과 칭호를 정한다
+  const ratio = game.starsTotal / Math.max(1, game.maxStars);
+  const rank = ratio >= 0.9 ? 'S' : ratio >= 0.7 ? 'A' : ratio >= 0.45 ? 'B' : 'C';
+  const TITLES = { S: '전설의 총잡이', A: '숙련된 총잡이', B: '견습 총잡이', C: '새내기 총잡이' };
+  say('owlBye');
   panel.show({
     kicker: '튜토리얼 완료',
-    title: '레벨 업!',
-    glow: true,
-    lines: ['총잡이의 기본기를 익혔습니다.', '이제 진짜 모험을 떠날 수 있어요.'],
+    title: '모험가 카드',
+    card: {
+      rank, title: TITLES[rank], level: levelInfo(game.exp).lv, exp: game.exp, combo: game.bestCombo,
+      acc: game.totShots ? Math.round(game.totHits / game.totShots * 100) : 0,
+      stars: game.starsTotal, maxStars: game.maxStars,
+    },
+    anim: true,
     footerL: '기록이 저장되었습니다',
     buttons: [{ label: game.mode === 'vr' ? 'VR 나가기' : '메뉴로', onClick: abortToMenu }],
   });
@@ -1053,6 +1319,8 @@ function stopGame() {
   if (game.sessionId && (log.trials.length || log.rounds.length)) saveSession();
   game.phase = 'idle'; game.mode = null; game.T = null; game.R = null;
   game.subtitle = null; game.gunEquipped = false;
+  hush();
+  musicStop();
   timers.length = 0;
   fadeTo(0, 1);
   armory.group.visible = false;
@@ -1097,7 +1365,7 @@ function logRound(R) {
     round_pos: R.pos, cond: R.cond, cond_name: COND[R.cond].name, hud_dist_m: R.hudDist,
     goal: R.goal, monster_trials: R.monsters, wall_sec: R.wallSec,
     hits: R.hits, wrong_hits: R.wrongs, misses: R.misses,
-    score: R.score, max_combo: R.maxCombo, eye_fatigue: R.eye, dizziness: R.dizzy,
+    score: R.score, max_combo: R.maxCombo, stars: R.stars, eye_fatigue: R.eye, dizziness: R.dizzy,
     pref_comfort: '', pref_play: '',
   });
   saveSession();
@@ -1225,6 +1493,8 @@ function loop() {
   updateRays(now);
   updateFx(now);
   updateArmory(now);
+  updateOwl(now);
+  musicTick();
   updateFade(now);
   panel.animate(now);
   world.update(now);
@@ -1290,6 +1560,7 @@ if (location.search.includes('debug')) {
     game, log: () => log, tick: () => loop(), click: (i) => panel.click(i), panelTitle: () => panel.spec && panel.spec.title,
     look: (yawDeg, pitchDeg = 0) => { mouse.yaw = yawDeg * DEG; mouse.pitch = pitchDeg * DEG; },
     pickWeapon: (i) => chooseWeapon(armory.items[i]),
+    owl: () => ({ shown: owl.shown, vis: owl.group.visible, bubble: owl.bubble.mesh.visible, talkLeft: owl.talkUntil - performance.now() }),
     // 모든 몬스터(또는 과녁)를 한 번에 늘어놓아 모양을 확인한다
     showcase(kind = 'monster') {
       clearTargets();

@@ -254,23 +254,111 @@ export function drawButton(c, r, b, hover) {
   }
   c.restore();
 }
-function drawStats(c, W, y, stats) {
-  const n = stats.length, bw = 250, bh = 112, gap = 22;
+function drawStats(c, W, y, stats, bh = 112) {
+  const n = stats.length, bw = 250, gap = 22;
   let x = (W - (n * bw + (n - 1) * gap)) / 2;
   for (const st of stats) {
     rr(c, x, y, bw, bh, 16); c.fillStyle = 'rgba(0,0,0,0.32)'; c.fill();
     c.lineWidth = 2; c.strokeStyle = 'rgba(230,195,106,0.5)'; c.stroke();
     c.textAlign = 'center';
-    c.font = `500 26px ${FONT}`; c.fillStyle = '#b8a888'; c.fillText(st.label, x + bw / 2, y + 30);
-    goldText(c, String(st.value), x + bw / 2, y + 76, 46);
+    c.font = `500 26px ${FONT}`; c.fillStyle = '#b8a888'; c.fillText(st.label, x + bw / 2, y + bh * 0.27);
+    goldText(c, String(st.value), x + bw / 2, y + bh * 0.68, bh > 105 ? 46 : 42);
     x += bw + gap;
   }
+}
+// 별 (filled=false면 빈 별)
+export function drawStar(c, x, y, r, filled, s = 1) {
+  c.save(); c.translate(x, y); c.scale(s, s);
+  c.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + i * Math.PI / 5, rad = i % 2 ? r * 0.45 : r;
+    if (i) c.lineTo(Math.cos(a) * rad, Math.sin(a) * rad); else c.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+  }
+  c.closePath();
+  if (filled) {
+    const g = c.createLinearGradient(0, -r, 0, r);
+    g.addColorStop(0, '#fff3b0'); g.addColorStop(0.5, '#f5c242'); g.addColorStop(1, '#b0731c');
+    c.fillStyle = g; c.shadowColor = 'rgba(255,200,80,0.9)'; c.shadowBlur = 22; c.fill();
+    c.shadowBlur = 0; c.shadowColor = 'transparent';
+  } else { c.fillStyle = 'rgba(0,0,0,0.38)'; c.fill(); }
+  c.lineWidth = 3; c.strokeStyle = filled ? '#fff0b8' : 'rgba(230,195,106,0.45)'; c.stroke();
+  c.restore();
+}
+const clamp01 = (x) => Math.max(0, Math.min(1, x));
+// 경험치 막대: e0 → e1 로 차오르고, 레벨이 오르면 "레벨 업!"
+function drawXp(c, W, y, xp, k) {
+  const kk = clamp01((k - 0.55) / 0.4);
+  const e = xp.e0 + (xp.e1 - xp.e0) * kk;
+  const now = xp.info(e), start = xp.info(xp.e0);
+  const bw = 560, bh = 26, x = (W - bw) / 2 + 30;
+  c.textBaseline = 'middle';
+  goldText(c, `Lv ${now.lv}`, x - 70, y + bh / 2, 40);
+  rr(c, x, y, bw, bh, 13); c.fillStyle = 'rgba(0,0,0,0.45)'; c.fill();
+  c.lineWidth = 2; c.strokeStyle = 'rgba(230,195,106,0.55)'; c.stroke();
+  if (now.frac > 0.001) {
+    c.save(); rr(c, x, y, bw, bh, 13); c.clip();
+    const g = c.createLinearGradient(x, 0, x + bw, 0);
+    g.addColorStop(0, '#7a4fd8'); g.addColorStop(0.6, '#5fb8ff'); g.addColorStop(1, '#bff4ff');
+    c.fillStyle = g; c.fillRect(x, y, bw * now.frac, bh);
+    c.fillStyle = 'rgba(255,255,255,0.25)'; c.fillRect(x, y, bw * now.frac, bh * 0.4);
+    c.restore();
+  }
+  c.textAlign = 'right'; c.font = `700 26px ${FONT}`; c.fillStyle = '#ece0c6';
+  c.fillText(`+${Math.round(e - xp.e0)} EXP`, x + bw, y - 22);
+  if (now.lv > start.lv) {
+    c.textAlign = 'left';
+    c.shadowColor = 'rgba(255,210,120,0.9)'; c.shadowBlur = 18;
+    goldText(c, '레벨 업!', x, y - 24, 34);
+    c.shadowBlur = 0;
+  }
+  c.textAlign = 'center';
+}
+// 모험가 카드 (튜토리얼 마지막 화면)
+function drawCard(c, W, card, k) {
+  const cx = 250, cy = 300, R = 110;
+  const pop = 0.7 + 0.3 * (1 - (1 - clamp01(k / 0.35)) ** 3);
+  c.save(); c.translate(cx, cy);
+  const g = c.createRadialGradient(0, 0, 10, 0, 0, 230);
+  g.addColorStop(0, 'rgba(255,214,120,0.45)'); g.addColorStop(1, 'rgba(255,214,120,0)');
+  c.fillStyle = g; c.beginPath(); c.arc(0, 0, 230, 0, Math.PI * 2); c.fill();
+  c.rotate(k * 0.6); c.fillStyle = 'rgba(255,230,160,0.12)';
+  for (let i = 0; i < 12; i++) { c.rotate(Math.PI / 6); c.beginPath(); c.moveTo(0, 0); c.lineTo(-22, -220); c.lineTo(22, -220); c.closePath(); c.fill(); }
+  c.restore();
+  c.save(); c.translate(cx, cy); c.scale(pop, pop);
+  const RANKC = { S: ['#fff1b0', '#d9a12c'], A: ['#eaf4ff', '#7d9ac0'], B: ['#f5d0a8', '#a0643a'], C: ['#d8d2e0', '#6a6478'] }[card.rank];
+  const eg = c.createLinearGradient(0, -R, 0, R); eg.addColorStop(0, '#3a2c50'); eg.addColorStop(1, '#140e1c');
+  c.fillStyle = eg; c.beginPath(); c.arc(0, 0, R, 0, Math.PI * 2); c.fill();
+  c.lineWidth = 8; c.strokeStyle = RANKC[1]; c.stroke();
+  c.lineWidth = 2; c.strokeStyle = RANKC[0]; c.beginPath(); c.arc(0, 0, R - 14, 0, Math.PI * 2); c.stroke();
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  c.font = `900 150px ${SERIF}`;
+  const lg = c.createLinearGradient(0, -70, 0, 70); lg.addColorStop(0, RANKC[0]); lg.addColorStop(1, RANKC[1]);
+  c.shadowColor = 'rgba(0,0,0,0.6)'; c.shadowBlur = 12; c.fillStyle = lg; c.fillText(card.rank, 0, 10);
+  c.shadowBlur = 0; c.shadowColor = 'transparent';
+  c.restore();
+  drawStar(c, cx - 46, cy + R + 40, 18, true);
+  c.textAlign = 'left'; c.font = `700 32px ${FONT}`; c.fillStyle = '#f4e8cc';
+  c.fillText(`${card.stars} / ${card.maxStars}`, cx - 20, cy + R + 41);
+  const rows = [['칭호', card.title], ['레벨', `Lv ${card.level}`], ['총 경험치', String(card.exp)], ['최고 콤보', String(card.combo)], ['정확도', `${card.acc}%`]];
+  const x0 = 440, x1 = W - 80;
+  rows.forEach(([label, value], i) => {
+    const y = 200 + i * 47, show = clamp01((k - 0.25 - i * 0.1) / 0.15);
+    c.globalAlpha = show;
+    c.textAlign = 'left'; c.font = `500 28px ${FONT}`; c.fillStyle = '#b8a888'; c.fillText(label, x0, y);
+    c.textAlign = 'right';
+    if (i === 0) goldText(c, value, x1, y, 34);
+    else { c.font = `800 32px ${FONT}`; c.fillStyle = '#fff6e0'; c.fillText(value, x1, y); }
+    if (i < rows.length - 1) { c.fillStyle = 'rgba(230,195,106,0.25)'; c.fillRect(x0, y + 23, x1 - x0, 1); }
+    c.globalAlpha = 1;
+  });
+  c.textAlign = 'center';
 }
 export function drawPanel(c, W, H, s, rects, hover) {
   c.clearRect(0, 0, W, H);
   drawFrame(c, W, H, 36);
   c.textBaseline = 'middle'; c.textAlign = 'center';
   const ty = s.kicker ? 106 : 96;
+  const k = s._k ?? 1; // 등장 애니메이션 진행도 (0~1)
   if (s.glow) {
     const g = c.createRadialGradient(W / 2, ty, 10, W / 2, ty, 380);
     g.addColorStop(0, 'rgba(255,214,120,0.5)'); g.addColorStop(1, 'rgba(255,214,120,0)');
@@ -283,9 +371,19 @@ export function drawPanel(c, W, H, s, rects, hover) {
   goldText(c, s.title || '', W / 2, ty, 58);
   divider(c, W / 2, ty + 50, 540);
   let y = ty + 100;
+  if (s.card) drawCard(c, W, s.card, k);
+  if (s.stars !== undefined) {
+    for (let i = 0; i < 3; i++) {
+      const t0 = 0.12 + i * 0.2, on = i < s.stars && k > t0;
+      const pop = on ? 1 + 0.45 * (1 - clamp01((k - t0) / 0.1)) : 1;
+      drawStar(c, W / 2 + (i - 1) * 100, y - 2, i === 1 ? 44 : 36, on, pop);
+    }
+    y += 56;
+  }
   c.font = `500 34px ${FONT}`; c.fillStyle = '#ece0c6';
   for (const ln of s.lines || []) { c.fillText(ln, W / 2, y); y += 50; }
-  if (s.stats) drawStats(c, W, y - 10, s.stats);
+  if (s.stats) { drawStats(c, W, y - 14, s.stats, s.statsH || 112); y += (s.statsH || 112) + 34; }
+  if (s.xp) drawXp(c, W, y, s.xp, k);
   (s.buttons || []).forEach((b, i) => drawButton(c, rects[i], b, i === hover));
   c.font = `500 28px ${FONT}`; c.fillStyle = '#a99a7e';
   if (s.footerL) { c.textAlign = 'left'; c.fillText(s.footerL, 92, H - 44); }
@@ -654,6 +752,90 @@ export function makeGun() {
   flash.position.set(0, 0.004, -0.25); flash.scale.setScalar(0.1); flash.visible = false; g.add(flash);
   g.userData = { flash, drum, gem: gemMat, glow };
   return g;
+}
+
+// ============================================================
+// 부엉 교관 (안내 캐릭터)과 말풍선
+// ============================================================
+export function makeOwl() {
+  const root = new THREE.Group(), body = new THREE.Group();
+  root.add(body);
+  const brown = toon(0x8a5a32), dark = toon(0x5a361c), cream = toon(0xf3e2c0), orange = toon(0xf2a33a), red = toon(0xc8323c);
+  const gold = new THREE.MeshPhongMaterial({ color: 0xe0b04a, shininess: 80 });
+  const add = (geo, mat, x, y, z, sx = 1, sy = 1, sz = 1, outline = 0, parent = body) => {
+    const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.scale.set(sx, sy, sz);
+    if (outline) ol(m, outline);
+    parent.add(m); return m;
+  };
+  const sph = (r) => new THREE.SphereGeometry(r, 20, 14);
+  add(sph(0.11), brown, 0, 0, 0, 1, 1.15, 0.95, 0.06);          // 몸
+  add(sph(0.075), cream, 0, -0.035, 0.068, 1, 1.1, 0.55);       // 배
+  const wings = [];
+  for (const sx of [-1, 1]) {
+    add(sph(0.048), cream, sx * 0.043, 0.055, 0.082, 1, 1, 0.45); // 얼굴 원반
+    add(sph(0.03), MAT.white, sx * 0.043, 0.057, 0.1);            // 눈
+    add(sph(0.02), orange, sx * 0.043, 0.057, 0.12, 1, 1, 0.5);
+    add(sph(0.012), MAT.ink, sx * 0.043, 0.057, 0.127);
+    add(sph(0.005), MAT.white, sx * 0.043 + 0.008, 0.066, 0.132);
+    const tuft = add(new THREE.ConeGeometry(0.022, 0.07, 6), dark, sx * 0.065, 0.135, 0, 1, 1, 1, 0.08);
+    tuft.rotation.z = -sx * 0.45;
+    const pivot = new THREE.Group(); pivot.position.set(sx * 0.095, 0.035, 0); body.add(pivot);
+    add(sph(0.07), dark, sx * 0.012, -0.055, -0.005, 0.35, 1, 0.75, 0.08, pivot);
+    wings.push(pivot);
+    const foot = add(new THREE.ConeGeometry(0.012, 0.03, 6), orange, sx * 0.035, -0.128, 0.045);
+    foot.rotation.x = Math.PI / 2;
+  }
+  const beak = add(new THREE.ConeGeometry(0.016, 0.042, 8), orange, 0, 0.022, 0.115);
+  beak.rotation.x = Math.PI * 0.88;
+  const scarf = add(new THREE.TorusGeometry(0.098, 0.017, 8, 24), red, 0, -0.035, 0);
+  scarf.rotation.x = Math.PI / 2;
+  const tail = add(new THREE.BoxGeometry(0.03, 0.07, 0.012), red, 0.045, -0.08, 0.085);
+  tail.rotation.z = 0.35;
+  add(new THREE.TorusGeometry(0.034, 0.004, 6, 20), gold, 0.043, 0.057, 0.104); // 외알 안경
+  const aura = new THREE.Sprite(new THREE.SpriteMaterial({ map: TX.dot, color: 0xffe6a8, transparent: true, opacity: 0.35, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+  aura.position.z = -0.06; aura.scale.setScalar(0.55);
+  root.add(aura);
+  return { root, body, wings, beak };
+}
+function wrapLines(c, text, maxW) {
+  const words = text.split(' '), lines = [];
+  let cur = '';
+  for (const w of words) {
+    const t = cur ? cur + ' ' + w : w;
+    if (c.measureText(t).width > maxW && cur) { lines.push(cur); cur = w; } else cur = t;
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+// 말풍선: 아래쪽 꼬리가 부엉이를 가리킨다
+export function makeBubble() {
+  const W = 1024, H = 300;
+  const { ctx: c, tex } = canvasTex(W, H);
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.56, 0.56 * H / W),
+    new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false, fog: false }));
+  mesh.renderOrder = 1001;
+  const draw = (speaker, text) => {
+    c.clearRect(0, 0, W, H);
+    const bh = H - 66;
+    const shape = () => {
+      rr(c, 10, 10, W - 20, bh, 44);
+      c.moveTo(W / 2 - 34, bh + 10); c.lineTo(W / 2, H - 8); c.lineTo(W / 2 + 34, bh + 10);
+    };
+    c.beginPath(); shape();
+    const g = c.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, 'rgba(44,34,62,0.96)'); g.addColorStop(1, 'rgba(18,13,26,0.96)');
+    c.fillStyle = g; c.fill();
+    rr(c, 10, 10, W - 20, bh, 44); c.lineWidth = 5; c.strokeStyle = '#e6c36a'; c.stroke();
+    c.textBaseline = 'middle';
+    c.textAlign = 'left'; c.font = `700 32px ${FONT}`; c.fillStyle = '#e6c36a'; c.fillText(speaker, 58, 52);
+    let size = 54, lines;
+    do { c.font = `800 ${size}px ${FONT}`; lines = wrapLines(c, text, W - 120); size -= 4; } while (lines.length > 2 && size > 34);
+    c.textAlign = 'center'; c.fillStyle = '#fffaf0';
+    const lh = size * 1.3, y0 = 150 - (lines.length - 1) * lh / 2;
+    lines.forEach((ln, i) => c.fillText(ln, W / 2, y0 + i * lh));
+    tex.needsUpdate = true;
+  };
+  return { mesh, draw };
 }
 
 // ============================================================
