@@ -568,6 +568,7 @@ export function initArt(renderer) {
   TX.banner = makeTex(256, 512, drawBanner);
   TX.moon = makeTex(128, 128, drawMoon);
   TX.reticle = makeTex(128, 128, drawReticle);
+  TX.chip = makeTex(32, 32, (c, w) => { c.fillStyle = '#fff'; c.fillRect(w * 0.18, w * 0.18, w * 0.64, w * 0.64); }); // 나뭇조각·잎 입자
   TX.toon = new THREE.DataTexture(new Uint8Array([70, 150, 255]), 3, 1, THREE.RedFormat);
   TX.toon.minFilter = TX.toon.magFilter = THREE.NearestFilter;
   TX.toon.generateMipmaps = false;
@@ -1214,6 +1215,93 @@ export function makeFloatText(text, pos, scale, now) {
   };
 }
 
+// 마법 탄환: 총구에서 맞는 곳까지 빛나는 탄두와 꼬리가 날아간다 (리볼버 룬 색).
+// 명중 판정은 방아쇠를 당긴 순간에 끝나고, 이것은 보이기만 한다.
+let trailGeo = null;
+export function makeBullet(from, to, hex, now, speed) {
+  if (!trailGeo) {
+    // 앞(z=0)은 굵고 밝고, 뒤(z=1)로 갈수록 가늘고 어두워지는 꼬리
+    trailGeo = new THREE.CylinderGeometry(0.15, 1, 1, 6, 1, true);
+    trailGeo.rotateX(Math.PI / 2); trailGeo.translate(0, 0, 0.5);
+    const pos = trailGeo.attributes.position, col = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) { const b = 1 - pos.getZ(i); col.set([b, b, b], i * 3); }
+    trailGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  }
+  const dir = to.clone().sub(from), dist = dir.length();
+  dir.divideScalar(dist || 1);
+  const L = 1.1; // 꼬리 길이 (m)
+  const g = new THREE.Group();
+  g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, -1), dir);
+  g.position.copy(from);
+  const add = (m) => new THREE.Sprite(new THREE.SpriteMaterial({ map: TX.dot, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, ...m }));
+  const core = add({ color: 0xffffff }); core.scale.setScalar(0.05);
+  const glow = add({ color: hex, opacity: 0.8 }); glow.scale.setScalar(0.17);
+  const trailMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(hex).lerp(new THREE.Color(0xffffff), 0.35), vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
+  const trail = new THREE.Mesh(trailGeo, trailMat);
+  trail.scale.set(0.007, 0.007, 0.001);
+  g.add(trail, glow, core);
+  return {
+    obj: g, t0: now, dur: (dist + L) / speed * 1000 + 20,
+    update(t) {
+      const e = (t - this.t0) / 1000 * speed, s = Math.min(e, dist);
+      g.position.copy(from).addScaledVector(dir, s);
+      trail.scale.z = Math.max(0.001, s - Math.max(0, e - L));
+      core.visible = glow.visible = e < dist;
+    },
+    dispose() { core.material.dispose(); glow.material.dispose(); trailMat.dispose(); },
+  };
+}
+
+// 맞은 자리에서 튀는 것: 나뭇조각, 흙먼지, 불꽃, 나뭇잎, 되살아나는 마법 가루
+const IMPACT = {
+  wood: { n: 16, cols: [0xb07a45, 0x7a4c28, 0xe0bd85], v: [1.2, 3.0], along: 0.8, grav: 9, size: 0.07, dur: 520, tex: 'chip' },
+  dust: { n: 12, cols: [0x9a8a68, 0x7d8f58, 0xb3a487], v: [0.3, 0.9], along: 0.9, grav: 0.6, drag: 3, size: 0.2, grow: 1.6, dur: 650, tex: 'dot' },
+  spark: { n: 18, cols: [0xffe6a8, 0xffb04a, 0xffffff], v: [2.5, 5.5], along: 0.6, grav: 9, size: 0.05, dur: 320, tex: 'dot', add: true },
+  leaf: { n: 14, cols: [0x4f8a3a, 0x3f7a34, 0x6aa84a, 0x9bc35a], v: [0.3, 1.2], along: 0.4, grav: 0.9, drag: 2, size: 0.1, dur: 1600, tex: 'chip', sway: true },
+  cloth: { n: 10, cols: [0xffd36a, 0xc9302c, 0xf2e6c8], v: [0.4, 1.2], along: 0.8, grav: 1.5, drag: 2, size: 0.07, dur: 700, tex: 'chip', sway: true },
+  magic: { n: 30, cols: [0xffe0a0, 0xfff4d0, 0xc9a2ff], v: [0.5, 1.6], along: 0.3, grav: -0.6, drag: 1.5, size: 0.09, dur: 750, tex: 'dot', add: true },
+};
+export function makeImpact(pos, normal, kind, now, scale = 1) {
+  const K = IMPACT[kind], n = Math.round(K.n * Math.min(2, scale));
+  const p = new Float32Array(n * 3), v = new Float32Array(n * 3), col = new Float32Array(n * 3);
+  const d = new THREE.Vector3(), c = new THREE.Color();
+  for (let i = 0; i < n; i++) {
+    p.set([pos.x, pos.y, pos.z], i * 3);
+    d.set(Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * 2 - 1).normalize()
+      .addScaledVector(normal, K.along * 1.5).normalize()
+      .multiplyScalar((K.v[0] + Math.random() * (K.v[1] - K.v[0])) * Math.sqrt(scale));
+    v.set([d.x, d.y, d.z], i * 3);
+    c.set(K.cols[i % K.cols.length]);
+    col.set([c.r, c.g, c.b], i * 3);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(p, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  const size = K.size * Math.sqrt(scale);
+  const mat = new THREE.PointsMaterial({ size, map: TX[K.tex], vertexColors: true, transparent: true, depthWrite: false, fog: false,
+    ...(K.add ? { blending: THREE.AdditiveBlending } : { alphaTest: 0.05 }) });
+  const obj = new THREE.Points(geo, mat);
+  obj.frustumCulled = false;
+  let last = now;
+  return {
+    obj, t0: now, dur: K.dur,
+    update(t) {
+      const dt = Math.min(0.05, (t - last) / 1000); last = t;
+      const k = (t - this.t0) / this.dur, drag = K.drag ? Math.exp(-K.drag * dt) : 1;
+      for (let i = 0; i < n; i++) {
+        const j = i * 3;
+        v[j] *= drag; v[j + 2] *= drag; v[j + 1] = v[j + 1] * drag - K.grav * dt;
+        if (K.sway) v[j] += Math.sin(t * 0.006 + i * 1.7) * 0.8 * dt;
+        p[j] += v[j] * dt; p[j + 1] = Math.max(0.01, p[j + 1] + v[j + 1] * dt); p[j + 2] += v[j + 2] * dt;
+      }
+      geo.attributes.position.needsUpdate = true;
+      if (K.grow) mat.size = size * (1 + K.grow * k);
+      mat.opacity = k < 0.6 ? 1 : Math.max(0, 1 - (k - 0.6) / 0.4);
+    },
+    dispose() { geo.dispose(); mat.dispose(); },
+  };
+}
+
 // ============================================================
 // 세계: 노을 하늘, 별, 달, 구름, 산, 숲, 울타리, 횃불 기둥, 반딧불
 // ============================================================
@@ -1276,8 +1364,23 @@ function scatter(parent, name, mats) {
   });
 }
 
+// 총알 판정용 보이지 않는 모양. type: prop(통·상자 등) | banner | stone | wood | tree
+const COLL_MAT = new THREE.MeshBasicMaterial();
+const UNIT_CYL = new THREE.CylinderGeometry(1, 1, 1, 8);
+function collider(geo, type, ref = null) {
+  const m = new THREE.Mesh(geo, COLL_MAT);
+  m.visible = false; // 보이지 않아도 레이 판정은 된다
+  m.userData = { type, ref };
+  return m;
+}
+
+// 돌려주는 것: update(t), 그리고 쏘면 반응하는 것들 (props.js 가 다룬다)
+//   props: 통·상자·검과 방패 { holder, model, collider, metal }
+//   banners: 기둥의 깃발 { pivot, collider }
+//   statics: 맞으면 부스러기만 튀는 것 (기둥, 울타리, 나무)
 export function buildWorld(scene, decor) {
   const R = rng(20261127);
+  const props = [], banners = [], statics = [];
   const rnd = (a, b) => a + R() * (b - a);
   const SUN = dirAzEl(-118, 5);
   scene.background = new THREE.Color(0x06050b); // 훈련장에서는 하늘이 덮고, 무기 고르는 공간에서는 이 어둠만 보인다
@@ -1377,7 +1480,10 @@ export function buildWorld(scene, decor) {
       }
       prev = p;
     }
-    decor.add(mergedMesh(list));
+    const fence = mergedMesh(list);
+    fence.userData = { type: 'wood' };
+    decor.add(fence);
+    statics.push(fence);
   }
 
   // 나무·바위·풀·꽃: Quaternius 자연 모델 (옆과 뒤 위주, 정면 ±55° 안에는 낮은 풀만)
@@ -1389,7 +1495,18 @@ export function buildWorld(scene, decor) {
       (P[k] = P[k] || []).push(mat4(at(az, d, y), R() * Math.PI * 2, s));
     };
     const TREES = ['Pine_1', 'Pine_2', 'Pine_5', 'CommonTree_3', 'CommonTree_5'];
-    for (let i = 0; i < 28; i++) put(TREES[(R() * TREES.length) | 0], rnd(74, 286), rnd(12, 40), rnd(0.7, 1.1));
+    const treeSize = {};
+    for (let i = 0; i < 28; i++) {
+      const name = TREES[(R() * TREES.length) | 0], az = rnd(74, 286), d = rnd(12, 40), s = rnd(0.7, 1.1);
+      put(name, az, d, s);
+      // 총알 판정: 나무 크기의 원기둥. 아래 30%는 줄기(나뭇조각), 위는 잎(나뭇잎이 떨어짐)
+      if (!treeSize[name]) { GL[name].scene.updateMatrixWorld(true); treeSize[name] = new THREE.Box3().setFromObject(GL[name].scene).getSize(V()); }
+      const sz = treeSize[name], h = sz.y * s, r = 0.28 * Math.min(sz.x, sz.z) * s;
+      const c = collider(UNIT_CYL, 'tree', { canopyY: h * 0.3 });
+      c.position.copy(at(az, d, h / 2)); c.scale.set(r, h, r);
+      decor.add(c);
+      statics.push(c);
+    }
     for (let i = 0; i < 24; i++) {
       let az = rnd(-180, 180);
       if (Math.abs(az) < 55) az += az < 0 ? -60 : 60;
@@ -1432,16 +1549,26 @@ export function buildWorld(scene, decor) {
   }
 
   // 훈련장 소품: KayKit 통·상자·검과 방패 (울타리 안쪽, 옆과 뒤). 앞면이 가운데를 보게 놓는다.
+  // holder 원점이 소품 바닥 가운데라서, 맞으면 바닥을 축으로 흔들린다 (props.js).
   for (const [name, az, d, s, turn] of [
     ['barrel', 80, 7.3, 0.42, 0.4], ['barrels', 90, 7.7, 0.42, 0], ['crates', -84, 7.4, 0.36, -0.3],
     ['swordShield', -96, 8.15, 0.45, 0], ['barrel', -108, 7.6, 0.38, 1.2], ['crates', 150, 7.6, 0.4, 0.5],
   ]) {
     if (!GL[name]) continue;
-    const m = cloneLambert(GL[name].scene);
-    m.position.copy(at(az, d)).setY(name === 'swordShield' ? 0.55 : 0);
-    m.rotation.y = -az * DEG + turn;
-    m.scale.multiplyScalar(s);
-    decor.add(m);
+    const model = cloneLambert(GL[name].scene);
+    const holder = new THREE.Group();
+    holder.add(model);
+    const b = boxOf(holder);
+    const col = collider(new THREE.BoxGeometry(...b.getSize(V()).toArray()), 'prop');
+    col.position.copy(b.getCenter(V()));
+    holder.add(col);
+    holder.position.copy(at(az, d)).setY(name === 'swordShield' ? 0.55 : 0);
+    holder.rotation.y = -az * DEG + turn;
+    holder.scale.setScalar(s);
+    decor.add(holder);
+    const p = { name, holder, model, collider: col, metal: name === 'swordShield' };
+    col.userData.ref = p;
+    props.push(p);
   }
 
   // 횃불 기둥 + 깃발 (양옆 ±58°). 깃발은 KayKit 방패 문장 깃발, 없으면 그린 깃발
@@ -1465,8 +1592,27 @@ export function buildWorld(scene, decor) {
       part(new THREE.BoxGeometry(0.85, 0.25, 0.85), stoneMat, 3.37);
       part(new THREE.CylinderGeometry(0.42, 0.22, 0.32, 12), ironMat, 3.65);
       part(new THREE.BoxGeometry(1.1, 0.05, 0.05), ironMat, 3.1, 0.45);
-      if (bannerTpl) g.add(bannerTpl.clone(true));
-      else part(new THREE.PlaneGeometry(0.85, 1.7), bannerMat, 2.24, 0.48);
+      // 깃발은 가로대에 매단 축(pivot)에 달아서, 맞으면 앞으로 펄럭였다가 돌아온다
+      const pivot = new THREE.Group();
+      pivot.position.set(0, 3.12, 0.45);
+      let flag;
+      if (bannerTpl) flag = bannerTpl.clone(true);
+      else { flag = new THREE.Mesh(new THREE.PlaneGeometry(0.85, 1.7), bannerMat); flag.position.set(0, 2.24, 0.48); }
+      flag.position.sub(pivot.position);
+      const tmp = new THREE.Group(); tmp.add(flag);
+      const fb = boxOf(tmp), fsz = fb.getSize(V());
+      pivot.add(flag);
+      const fcol = collider(new THREE.BoxGeometry(fsz.x, fsz.y, Math.max(0.08, fsz.z)), 'banner');
+      fcol.position.copy(fb.getCenter(V()));
+      pivot.add(fcol);
+      g.add(pivot);
+      const bn = { pivot, collider: fcol };
+      fcol.userData.ref = bn;
+      banners.push(bn);
+      const pcol = collider(UNIT_CYL, 'stone');
+      pcol.scale.set(0.4, 3.9, 0.4); pcol.position.y = 1.95;
+      g.add(pcol);
+      statics.push(pcol);
       for (let k = 0; k < 3; k++) {
         const f = new THREE.Sprite(new THREE.SpriteMaterial({ map: TX.flame, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
         f.position.set((k - 1) * 0.12, k === 1 ? 4.12 : 4.0, 0);
@@ -1494,6 +1640,7 @@ export function buildWorld(scene, decor) {
   decor.add(fireflies);
 
   return {
+    props, banners, statics,
     update(t) {
       for (const f of flames) {
         const i = f.userData.k, s = f.userData.base * (1 + 0.1 * Math.sin(t * 0.012 + i * 1.7) + 0.05 * Math.sin(t * 0.029 + i));

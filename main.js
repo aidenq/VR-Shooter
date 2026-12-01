@@ -3,9 +3,10 @@ import {
   DEG, initArt, TX, buildWorld, canvasTex, drawQuest, drawPanel,
   makeShield, makeMonster, makeGun, makeMarker, makeHalo, makeBurst, makeFloatText,
   makeDisplayWeapon, dimModel, makePedestal, makeWeaponLabel, makeTitlePlane, makeVoidDust, drawSubtitle,
-  makeOwl, makeBubble,
+  makeOwl, makeBubble, makeBullet, makeImpact,
 } from './art.js';
 import { loadModels } from './models.js';
+import { makeShootables } from './props.js';
 
 // 더빙 대사. 음성 파일을 demo/audio/ 에 넣으면 재생되고, 파일이 없으면 글자만 뜬다.
 // '안내'는 HUD 자막, '부엉 교관'은 부엉이 옆 말풍선으로 나온다.
@@ -155,12 +156,14 @@ addEventListener('resize', () => {
   renderer.setSize(innerWidth, innerHeight);
 });
 
-// 배경: 스테이지 시작 때 정면 방향에 맞춰 바닥에 놓는다
+// 배경: 세션을 시작할 때 한 번 정면 방향에 맞춰 바닥에 놓는다
 const decor = new THREE.Group();
 scene.add(decor);
 const world = buildWorld(scene, decor);
+// 통·상자·깃발 등 쏘면 반응하는 배경 (되살아나는 연출은 시행 중이 아닐 때만)
+const shootables = makeShootables(scene, decor, world, (o) => addFxObj(o), () => !(game.phase === 'play' && game.T));
 
-// 표적 영역: 스테이지 시작 때 머리 위치와 정면 방향에 맞춰 놓는다
+// 표적 영역: 세션을 시작할 때 한 번 머리 위치와 정면 방향에 맞춰 놓는다
 const field = new THREE.Group();
 scene.add(field);
 const markerGroup = new THREE.Group();
@@ -205,13 +208,18 @@ function headPose() {
   _e.setFromQuaternion(_q, 'YXZ');
   return { pos: _p.clone(), yaw: _e.y };
 }
-function anchorField() {
+// 공간 기준(정면): 세션을 시작할 때 한 번 머리 위치와 바라보는 방향을 잡고, 그 뒤로는 움직이지 않는다.
+// 배경·표적·무기 고르는 공간·HUD·안내판·교관이 모두 이 정면에 고정된다.
+// (Quest에서 정면 다시 맞추기(리센터)를 하면 그때만 새로 잡는다)
+const anchor = { pos: DESK_EYE.clone(), yaw: 0 };
+function anchorAll() {
   const h = headPose();
-  field.position.copy(h.pos);
-  field.rotation.set(0, h.yaw, 0);
+  anchor.pos.copy(h.pos); anchor.yaw = h.yaw;
+  for (const g of [field, armory.group, hud.group]) { g.position.copy(h.pos); g.rotation.set(0, h.yaw, 0); }
   decor.position.set(h.pos.x, 0, h.pos.z);
   decor.rotation.set(0, h.yaw, 0);
   buildMarkers();
+  scene.updateMatrixWorld();
 }
 
 // ============================================================
@@ -295,12 +303,6 @@ function updateArmory(now) {
     it.pad.material.opacity = Math.max(0, padOp);
   }
 }
-function placeArmory() {
-  const h = headPose();
-  armory.group.position.copy(h.pos);
-  armory.group.rotation.set(0, h.yaw, 0);
-}
-
 // 화면 전체를 검게 덮었다가 걷는 막 (장면 전환용)
 const fade = (() => {
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.3, 16, 12),
@@ -408,7 +410,8 @@ function genTargets(n) {
 const cmdOf = (spec, kind) => COLORS[spec.c].word + ' ' + (kind === 'monster' ? MONSTERS : SHAPES)[spec.s].word;
 
 // ============================================================
-// HUD (퀘스트 창): 머리를 따라다니고, 시선 아래 hudDown°, 시각각 hudAngle°로 크기 고정
+// HUD (퀘스트 창): 공간 정면에 고정 (머리를 따라다니지 않음).
+// 세션을 시작할 때 잡은 눈 위치에서 정면 눈높이보다 hudDown° 아래, 거리 d에 두고, 가로 시각각 hudAngle°로 크기를 맞춘다.
 // ============================================================
 const hud = (() => {
   const { ctx, tex } = canvasTex(1024, 512);
@@ -437,11 +440,6 @@ function drawHUD(st) {
 function drawSubtitleHUD(sub) {
   drawSubtitle(hud.ctx, 1024, 512, sub);
   hud.tex.needsUpdate = true;
-}
-function placeHUD() {
-  camera.getWorldPosition(hud.group.position);
-  camera.getWorldQuaternion(hud.group.quaternion);
-  hud.group.updateMatrixWorld(true);
 }
 
 // ============================================================
@@ -472,7 +470,7 @@ const panel = (() => {
     p.draw();
     if (!mesh.visible) p.t0 = performance.now(); // 새로 나타날 때만 살짝 커지며 등장
     mesh.visible = true;
-    placePanel();
+    placePanel(spec.followHead);
   };
   p.hide = () => { mesh.visible = false; p.spec = null; p.rects = []; };
   p.draw = () => { drawPanel(ctx, W, H, p.spec, p.rects, p.hover); tex.needsUpdate = true; };
@@ -504,8 +502,9 @@ const panel = (() => {
   return p;
 })();
 
-function placePanel() {
-  const h = headPose();
+// 안내판은 공간 정면에 둔다. 일시정지 메뉴만 그때 보고 있는 쪽에 띄운다.
+function placePanel(followHead = false) {
+  const h = followHead ? headPose() : anchor;
   const d = 1.5;
   panel.mesh.position.set(h.pos.x - Math.sin(h.yaw) * d, h.pos.y - 0.05, h.pos.z - Math.cos(h.yaw) * d);
   panel.mesh.rotation.set(0, h.yaw, 0);
@@ -528,7 +527,7 @@ const owl = (() => {
 })();
 const OWL_PHASES = ['intro', 'clear', 'survey', 'final', 'done', 'paused'];
 function placeOwl() {
-  const h = headPose(), a = h.yaw + 34 * DEG, d = 1.4;
+  const h = anchor, a = h.yaw + 34 * DEG, d = 1.4;
   owl.group.position.set(h.pos.x - Math.sin(a) * d, h.pos.y - 0.14, h.pos.z - Math.cos(a) * d);
   owl.group.rotation.set(0, a, 0);
   owl.group.updateMatrixWorld(true);
@@ -736,6 +735,54 @@ function bang() {
   o.connect(og).connect(actx.destination); o.start(t); o.stop(t + 0.2);
 }
 
+// 소품·배경에 탄환이 닿은 소리. 멀수록 작고, 왼쪽·오른쪽은 맞은 방향에서 들린다.
+function sfxOut(pan) {
+  if (!pan || !actx.createStereoPanner) return actx.destination;
+  const p = actx.createStereoPanner(); p.pan.value = pan; p.connect(actx.destination);
+  return p;
+}
+function noiseHit(type, f0, f1, dur, vol, pan, delay = 0, q = 1) {
+  const t = actx.currentTime + delay;
+  const src = actx.createBufferSource(); src.buffer = noiseBuf; src.loop = true;
+  const f = actx.createBiquadFilter(); f.type = type; f.Q.value = q;
+  f.frequency.setValueAtTime(f0, t); f.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  const g = actx.createGain(); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  src.connect(f).connect(g).connect(sfxOut(pan)); src.start(t); src.stop(t + dur + 0.02);
+}
+function toneHit(type, f0, f1, dur, vol, pan, delay = 0) {
+  const t = actx.currentTime + delay;
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.005); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(sfxOut(pan)); o.start(t); o.stop(t + dur + 0.02);
+}
+const IMPACT_SFX = {
+  wood: (v, p) => { noiseHit('lowpass', 1400, 300, 0.12, 0.35 * v, p); toneHit('sine', 210, 110, 0.12, 0.25 * v, p); toneHit('triangle', 520, 380, 0.06, 0.06 * v, p); },
+  break: (v, p) => {
+    noiseHit('lowpass', 2600, 250, 0.38, 0.5 * v, p); toneHit('sine', 170, 55, 0.25, 0.35 * v, p);
+    noiseHit('bandpass', 900, 450, 0.14, 0.3 * v, p, 0.08, 2); noiseHit('bandpass', 1300, 600, 0.1, 0.2 * v, p, 0.17, 2);
+  },
+  woodSoft: (v, p) => { noiseHit('lowpass', 1000, 250, 0.08, 0.2 * v, p); toneHit('sine', 300, 180, 0.07, 0.08 * v, p); },
+  metal: (v, p) => {
+    toneHit('sine', 1250, 1240, 0.6, 0.08 * v, p); toneHit('sine', 2930, 2900, 0.45, 0.045 * v, p);
+    toneHit('sine', 4410, 4400, 0.3, 0.03 * v, p); noiseHit('highpass', 3000, 2500, 0.04, 0.12 * v, p);
+  },
+  stone: (v, p) => { noiseHit('highpass', 2500, 1800, 0.05, 0.22 * v, p); toneHit('triangle', 900, 600, 0.05, 0.06 * v, p); noiseHit('lowpass', 800, 200, 0.12, 0.12 * v, p); },
+  ground: (v, p) => { noiseHit('lowpass', 700, 150, 0.16, 0.25 * v, p); toneHit('sine', 120, 60, 0.1, 0.12 * v, p); },
+  leaf: (v, p) => { noiseHit('bandpass', 3500, 2500, 0.28, 0.14 * v, p, 0, 0.7); noiseHit('bandpass', 3000, 2200, 0.22, 0.09 * v, p, 0.07, 0.7); },
+  cloth: (v, p) => { noiseHit('bandpass', 900, 500, 0.14, 0.2 * v, p, 0, 0.8); noiseHit('bandpass', 700, 400, 0.1, 0.12 * v, p, 0.12, 0.8); },
+};
+const _hp = new THREE.Vector3(), _hq = new THREE.Quaternion(), _hr = new THREE.Vector3();
+function impactSound(kind, pos) {
+  if (!actx || !noiseBuf || !IMPACT_SFX[kind]) return;
+  camera.getWorldPosition(_hp);
+  const dist = _hp.distanceTo(pos);
+  const vol = Math.min(1, Math.max(0.25, 3 / dist));
+  _hr.set(1, 0, 0).applyQuaternion(camera.getWorldQuaternion(_hq));
+  const pan = Math.max(-0.9, Math.min(0.9, _hr.dot(pos.clone().sub(_hp).normalize())));
+  IMPACT_SFX[kind](vol, pan);
+}
+
 // ============================================================
 // 입력: 컨트롤러 (VR) / 마우스 (브라우저)
 // ============================================================
@@ -754,7 +801,9 @@ function castScene(rc) {
     if (w) return { kind: 'weapon', dist: w.distance, point: w.point, item: w.object.userData.weapon };
   }
   const t = rc.intersectObjects(colliders, false)[0];
-  if (t) return { kind: 'target', dist: t.distance, point: t.point, obj: t.object.userData.target };
+  const p = shootables.cast(rc, false); // 통·상자·깃발 (정면 밖이라 표적과 겹치지 않음)
+  if (t && (!p || t.distance <= p.dist)) return { kind: 'target', dist: t.distance, point: t.point, obj: t.object.userData.target };
+  if (p) return { kind: 'prop', dist: p.dist, point: p.point };
   return null;
 }
 
@@ -821,7 +870,7 @@ function updateRays(now) {
       if (res) {
         ret.position.copy(res.point);
         ret.scale.setScalar(Math.max(0.012, res.dist * 0.03));
-        ret.material.color.set(res.kind === 'target' || res.kind === 'weapon' ? 0xffffff : 0xffd98a);
+        ret.material.color.set(res.kind === 'target' || res.kind === 'weapon' ? 0xffffff : res.kind === 'prop' ? 0xffc890 : 0xffd98a);
       }
       if (res && res.kind === 'panel') hover = panel.pick(res.uv);
       // 가리키는 버튼·무기가 바뀌면 살짝 진동
@@ -892,23 +941,53 @@ function resetDeskCamera() {
   camera.rotation.set(0, 0, 0, 'YXZ');
 }
 
+// 총이 나가는 때: 표적을 찾는 중(확인 → 명중), 그리고 시행 밖(안내판·휴식·웨이브 사이).
+// 지령을 읽는 동안에는 예전처럼 총이 나가지 않고 조기 사격으로만 센다 (읽기 시간 측정을 흐리지 않게).
+const FREE_FIRE = ['intro', 'clear', 'survey', 'final', 'done'];
+const canFreeFire = () => game.gunEquipped && (FREE_FIRE.includes(game.phase) || (game.phase === 'play' && !game.T));
+
 function onShoot(rc, ctrl) {
   if (!game.mode) return;
   const res = castScene(rc);
-  if (panel.mesh.visible) {
-    if (res && res.kind === 'panel') { haptic(ctrl, 0.3, 25); panel.click(panel.pick(res.uv)); }
-    return;
-  }
+  if (res && res.kind === 'panel') { haptic(ctrl, 0.3, 25); panel.click(panel.pick(res.uv)); return; }
   if (game.phase === 'weapon') {
     if (res && res.kind === 'weapon') chooseWeapon(res.item, ctrl);
     return;
   }
-  if (game.phase === 'play' && game.T && game.T.state === 'aim') {
-    bang();
-    haptic(ctrl, 0.45, 35);
-    if (ctrl) recoil(ctrl.userData.gun, performance.now());
+  if (game.phase === 'play' && game.T) {
+    const ms = game.T.state === 'aim' ? fireGun(rc, ctrl, res) : 0;
+    shoot(res, ctrl, ms);
+    return;
   }
-  if (game.phase === 'play') shoot(res, ctrl);
+  if (canFreeFire()) fireGun(rc, ctrl, null);
+}
+
+// 마법 탄환을 쏜다. 맞는 곳(표적, 아니면 소품·나무·땅)까지 날아가는 시간(ms)을 돌려준다.
+// 판정은 방아쇠를 당긴 순간 레이로 끝나고(기록 시각도 이때), 탄환과 맞은 자리 효과만 도착할 때 보인다.
+const BULLET_SPEED = 75; // m/s → 6 m 표적까지 약 0.08초
+function fireGun(rc, ctrl, res) {
+  const now = performance.now();
+  bang();
+  haptic(ctrl, 0.45, 35);
+  if (ctrl) recoil(ctrl.userData.gun, now);
+  const dir = rc.ray.direction.clone();
+  const from = ctrl ? rc.ray.origin.clone().addScaledVector(dir, MUZZLE)
+    : new THREE.Vector3(0.12, -0.14, -0.35).applyMatrix4(camera.matrixWorld); // 브라우저: 화면 오른쪽 아래에서
+  const w = shootables.cast(rc, true);
+  const tgt = res && res.kind === 'target' ? res : null;
+  let end = null, onWorld = null;
+  if (tgt && (!w || tgt.dist <= w.dist)) end = tgt.point.clone();
+  else if (w) { end = w.point.clone(); onWorld = w; } else end = rc.ray.origin.clone().addScaledVector(dir, 60);
+  const ms = from.distanceTo(end) / BULLET_SPEED * 1000;
+  addFxObj(makeBullet(from, end, gunTierColor.getHex(), now, BULLET_SPEED));
+  if (onWorld) {
+    after(ms, () => {
+      const snd = shootables.hit(onWorld, dir, performance.now());
+      if (snd) impactSound(snd, end);
+      if (snd === 'break') haptic(ctrl, 0.5, 60);
+    });
+  }
+  return onWorld || tgt ? ms : 0;
 }
 function onConfirm() {
   if (game.phase === 'play') confirmCmd();
@@ -923,7 +1002,7 @@ const game = {
   phase: 'idle',   // idle | starting | weapon | choosing | intro | play | clear | survey | final | done | paused
   rounds: [], ri: 0, R: null, T: null, nextTrialAt: 0,
   sessionId: '', fb: null, lastCmd: '', startFrames: 0, xrSession: null, pausedFrom: null,
-  gunEquipped: false, subtitle: null,
+  gunEquipped: false, subtitle: null, reanchor: 0, hudHoldUntil: 0,
 };
 let log = { trials: [], rounds: [], prefs: null };
 
@@ -975,6 +1054,7 @@ function startSession(mode) {
   markerGroup.visible = false;
   clearTargets();
   resetArmory();
+  shootables.reset();
   loadVoices();
   $('menu').hidden = true;
   $('help').hidden = mode !== 'desktop';
@@ -989,7 +1069,6 @@ function showWeapons() {
   panel.hide();
   hud.group.visible = false;
   setHudDistance(S.focal); // 자막이 뜰 HUD 거리
-  placeArmory();
   armory.title.draw('무기를 고르세요', weaponHint());
   armory.group.visible = true;
 }
@@ -1017,8 +1096,7 @@ function chooseWeapon(it, ctrl) {
         armory.group.visible = false;
         decor.visible = true;
         markerGroup.visible = true;
-        game.gunEquipped = true;
-        anchorField();
+        game.gunEquipped = true; // 훈련장은 세션을 시작할 때 잡은 정면 그대로 (총을 집으려고 돌아본 방향이 아님)
         fadeTo(0, 700);
         musicStart();
         haptic(null, 0.6, 80); // 손에 총이 쥐어지는 느낌
@@ -1058,7 +1136,6 @@ function showIntro() {
 function startRound() {
   hush(); // 사격하는 동안에는 교관이 말하지 않는다
   panel.hide();
-  anchorField();
   const r = game.rounds[game.ri];
   const d = hudDistOf(r.cond);
   setHudDistance(d);
@@ -1094,7 +1171,9 @@ function confirmCmd() {
   beep(660, 0.05, 'triangle', 0.06);
 }
 
-function shoot(res, ctrl) {
+// 판정과 기록은 방아쇠를 당긴 순간에 한다 (명중 시각 = 지금). 명중·오답 효과는 탄환이 닿는 delay ms 뒤에 보인다.
+// 다음 지령은 탄환이 닿은 뒤 itiMs 뒤라서, 명중 효과(0.38초)는 여전히 다음 지령 전에 끝난다.
+function shoot(res, ctrl, delay = 0) {
   const T = game.T, R = game.R;
   if (!T) return;
   if (T.state === 'read') { T.early++; return; }
@@ -1107,20 +1186,31 @@ function shoot(res, ctrl) {
     R.combo++; R.maxCombo = Math.max(R.maxCombo, R.combo); R.hits++; R.waveHits++;
     const gain = 100 + 20 * Math.min(R.combo - 1, 10);
     R.score += gain;
-    game.fb = { text: `${T.kind === 'monster' ? '처치!' : '명중!'} +${gain} EXP`, color: '#9dffb0', until: now + 700 };
-    HIT_SFX[T.kind === 'monster' ? MONSTERS[g.userData.spec.s].k : 'symbol']();
-    beep(880 * 2 ** (Math.min(R.combo, 12) / 12), 0.16, 'sine', 0.05, 0.06); // 콤보가 쌓일수록 높아지는 소리
-    haptic(ctrl, 0.9, 80);
-    popAndClear(g, gain, now);
+    game.fb = { text: `${T.kind === 'monster' ? '처치!' : '명중!'} +${gain} EXP`, color: '#9dffb0', until: now + delay + 700 };
+    colliders = []; // 탄환이 날아가는 동안 다른 표적이 맞지 않게
+    game.hudHoldUntil = now + delay; // HUD("명중!")도 탄환이 닿을 때 다시 보인다
+    const combo = R.combo;
+    after(delay, () => {
+      if (g.parent !== targetGroup) return; // 그사이 일시정지 등으로 치워졌으면 효과 없음
+      HIT_SFX[T.kind === 'monster' ? MONSTERS[g.userData.spec.s].k : 'symbol']();
+      beep(880 * 2 ** (Math.min(combo, 12) / 12), 0.16, 'sine', 0.05, 0.06); // 콤보가 쌓일수록 높아지는 소리
+      haptic(ctrl, 0.9, 80);
+      popAndClear(g, gain, performance.now());
+    });
     logTrial(T, true);
     game.T = null;
-    game.nextTrialAt = now + S.itiMs;
+    game.nextTrialAt = now + delay + S.itiMs;
   } else {
     T.wrong++; R.wrongs++; R.combo = 0;
-    game.fb = { text: '목표가 아니에요!', color: '#ff8b7b', until: now + 600 };
-    beep(160, 0.18, 'sawtooth', 0.06);
-    haptic(ctrl, 0.6, 150);
-    flash(g, now);
+    game.fb = { text: '목표가 아니에요!', color: '#ff8b7b', until: now + delay + 600 };
+    const at = res.point.clone();
+    after(delay, () => {
+      if (g.parent !== targetGroup) return;
+      beep(160, 0.18, 'sawtooth', 0.06);
+      haptic(ctrl, 0.6, 150);
+      flash(g, performance.now());
+      addFxObj(makeImpact(at, camera.getWorldPosition(new THREE.Vector3()).sub(at).normalize(), 'spark', performance.now(), 0.8));
+    });
   }
 }
 
@@ -1196,6 +1286,7 @@ function updateFx(now) {
     if (mx) mx.update(dt);
     else if (b) b.position.y = Math.sin(now / 280 + g.userData.phase) * 0.05;
   }
+  shootables.update(now);
 }
 let fxLast = 0;
 
@@ -1347,6 +1438,7 @@ function togglePause() {
   game.pausedFrom = from;
   game.phase = 'paused';
   panel.show({
+    followHead: true, // 일시정지 메뉴만 지금 보고 있는 쪽에 뜬다
     title: '일시정지',
     lines: from.phase === 'play' ? ['계속하면 새 목표부터 시작합니다.'] : ['계속하면 하던 화면으로 돌아갑니다.'],
     buttons: [
@@ -1565,7 +1657,8 @@ function loop() {
   else if (game.mode !== 'vr') camera.rotation.set(-mouse.pitch, -mouse.yaw, 0, 'YXZ');
   scene.updateMatrixWorld();
 
-  if (game.phase === 'starting' && --game.startFrames <= 0) { anchorField(); showWeapons(); }
+  if (game.phase === 'starting' && --game.startFrames <= 0) { anchorAll(); showWeapons(); }
+  if (game.reanchor && --game.reanchor <= 0) reanchor();
   if (game.phase === 'play' && !game.T && now >= game.nextTrialAt) {
     if (game.R.waveHits >= game.R.goal) waveCleared(now);
     else newTrial(now);
@@ -1577,7 +1670,7 @@ function loop() {
     const key = JSON.stringify(st);
     if (key !== hud.key) { hud.key = key; drawHUD(st); }
     // 확인 뒤 표적을 찾는 동안에는 HUD를 숨겨 표적을 가리지 않게 한다
-    hud.group.visible = !(S.hideHud && game.T && game.T.state === 'aim');
+    hud.group.visible = !(S.hideHud && ((game.T && game.T.state === 'aim') || now < game.hudHoldUntil));
   } else if (sub) {
     const key = 'sub|' + sub.speaker + '|' + sub.text;
     if (key !== hud.key) { hud.key = key; drawSubtitleHUD(sub); }
@@ -1586,7 +1679,6 @@ function loop() {
     hud.key = '';
     hud.group.visible = false;
   }
-  placeHUD();
   if (game.mode === 'vr') pollButtons();
   updateRays(now);
   updateFx(now);
@@ -1626,10 +1718,19 @@ async function enterVR() {
       }
     } catch { /* 기본 주사율 사용 */ }
     game.xrSession = session;
+    // Quest에서 정면 다시 맞추기(Meta 버튼 길게)를 하면, 다음 프레임의 머리 방향으로 공간 정면을 새로 잡는다
+    try { renderer.xr.getReferenceSpace().addEventListener('reset', () => { game.reanchor = 2; }); } catch { /* 지원 안 함 */ }
     startSession('vr');
   } catch (e) {
     $('status').textContent = 'VR 시작 실패: ' + e.message;
   }
+}
+function reanchor() {
+  game.reanchor = 0;
+  if (!game.mode || game.phase === 'starting') return;
+  anchorAll();
+  if (panel.mesh.visible) placePanel(panel.spec && panel.spec.followHead);
+  if (owl.shown) placeOwl();
 }
 function onSessionEnd() {
   game.xrSession = null;
@@ -1647,7 +1748,7 @@ $('btnDesk').onclick = async () => { await fontsReady; initAudio(); startSession
   $('f_cond').addEventListener('change', () => renderNextInfo(false));
   renderCvs();
   renderHistory();
-  anchorField();
+  anchorAll();
   prewarmTargets();
   $('btnDesk').disabled = false;
   let ok = false;
@@ -1672,6 +1773,23 @@ if (location.search.includes('debug')) {
       camera.add(g); window.__gp = g;
     },
     look: (yawDeg, pitchDeg = 0) => { mouse.yaw = yawDeg * DEG; mouse.pitch = pitchDeg * DEG; },
+    // 그 방향을 보고 화면 가운데를 쏜다 (브라우저 확인용)
+    fireAt(yawDeg, pitchDeg = 0) {
+      mouse.yaw = yawDeg * DEG; mouse.pitch = pitchDeg * DEG; loop();
+      raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+      const res = castScene(raycaster);
+      onShoot(raycaster, null);
+      return res && res.kind;
+    },
+    // 그 방향으로 쏘면 탄환이 무엇에 닿는지 (소품·깃발·기둥·울타리·나무·땅)
+    worldAt(yawDeg, pitchDeg = 0) {
+      mouse.yaw = yawDeg * DEG; mouse.pitch = pitchDeg * DEG; loop();
+      raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+      const w = shootables.cast(raycaster, true);
+      return w && { type: w.type, dist: +w.dist.toFixed(2) };
+    },
+    hudWorld: () =>hud.mesh.getWorldPosition(new THREE.Vector3()).toArray().map((v) => +v.toFixed(3)),
+    anchor: () => ({ pos: anchor.pos.toArray(), yaw: anchor.yaw / DEG }),
     pickWeapon: (i) => chooseWeapon(armory.items[i]),
     owl: () => ({ shown: owl.shown, vis: owl.group.visible, bubble: owl.bubble.mesh.visible, talkLeft: owl.talkUntil - performance.now() }),
     // 모든 몬스터(또는 과녁)를 한 번에 늘어놓아 모양을 확인한다
