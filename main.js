@@ -5,6 +5,7 @@ import {
   makeDisplayWeapon, dimModel, makePedestal, makeWeaponLabel, makeTitlePlane, makeVoidDust, drawSubtitle,
   makeOwl, makeBubble,
 } from './art.js';
+import { loadModels } from './models.js';
 
 // 더빙 대사. 음성 파일을 demo/audio/ 에 넣으면 재생되고, 파일이 없으면 글자만 뜬다.
 // '안내'는 HUD 자막, '부엉 교관'은 부엉이 옆 말풍선으로 나온다.
@@ -62,13 +63,13 @@ const SHAPES = [
 ];
 const MONSTERS = [
   { k: 'slime', word: '슬라임' },
-  { k: 'bat', word: '박쥐' },
+  { k: 'demon', word: '악마' },
   { k: 'mushroom', word: '버섯' },
   { k: 'ghost', word: '유령' },
 ];
 const WEAPONS = [
   { label: '검', icon: 'sword', locked: true },
-  { label: '활', icon: 'bow', locked: true },
+  { label: '석궁', icon: 'bow', locked: true },
   { label: '지팡이', icon: 'staff', locked: true },
   { label: '총', icon: 'gun', locked: false },
 ];
@@ -134,6 +135,13 @@ renderer.xr.enabled = true;
 renderer.xr.setReferenceSpaceType('local-floor');
 $('stage').appendChild(renderer.domElement);
 initArt(renderer);
+
+// 외부 3D 모델(몬스터·방패·권총·무기·나무 등, 모두 CC0)을 먼저 불러온다. 못 불러온 것은 코드로 그린 모양을 쓴다.
+{
+  const st = $('status');
+  const failed = await loadModels((n, all) => { st.textContent = `그림 불러오는 중… ${n}/${all}`; });
+  if (failed.length) console.warn('코드로 그린 모양으로 대신함:', failed);
+}
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 500);
@@ -325,6 +333,31 @@ function runTimers(now) {
 // ============================================================
 let colliders = []; // 레이 판정 대상
 
+// 표적 모델은 (종류·문양·색) 조합마다 하나씩 미리 만들어 두고 다시 쓴다.
+// 확인 버튼을 누른 순간(조준 시간 측정 시작)에 모델을 새로 만들면 프레임이 끊길 수 있어서다.
+// 한 시행의 표적은 조합이 모두 달라서 같은 모델이 동시에 두 번 쓰이지 않는다.
+const targetPool = new Map();
+function pooledModel(kind, s, c) {
+  const key = `${kind}${s}${c}`;
+  if (!targetPool.has(key)) {
+    targetPool.set(key, kind === 'monster'
+      ? makeMonster(MONSTERS[s].k, COLORS[c].hex)
+      : { root: makeShield(SHAPES[s].k, COLORS[c].hex), body: null, mixer: null });
+  }
+  return targetPool.get(key);
+}
+// 시작할 때 표적 32개를 모두 만들고 셰이더를 미리 컴파일한다
+function prewarmTargets() {
+  const tmp = new THREE.Group();
+  tmp.position.set(0, -50, 0);
+  for (const kind of ['symbol', 'monster']) {
+    for (let s = 0; s < 4; s++) for (let c = 0; c < 4; c++) tmp.add(pooledModel(kind, s, c).root);
+  }
+  scene.add(tmp);
+  renderer.compile(scene, camera);
+  scene.remove(tmp);
+}
+
 function makeTarget(spec, kind) {
   const g = new THREE.Group();
   const halo = makeHalo();
@@ -332,14 +365,11 @@ function makeTarget(spec, kind) {
   const hit = new THREE.Mesh(HIT_GEO, hitMat); // 판정용 (보이지 않음)
   hit.position.z = 0.2;
   g.add(halo, hit);
-  if (kind === 'monster') {
-    const m = makeMonster(MONSTERS[spec.s].k, COLORS[spec.c].hex);
-    g.add(m.root);
-    g.userData.body = m.body;
-    g.userData.phase = Math.random() * Math.PI * 2;
-  } else {
-    g.add(makeShield(SHAPES[spec.s].k, COLORS[spec.c].hex));
-  }
+  const m = pooledModel(kind, spec.s, spec.c);
+  g.add(m.root);
+  g.userData.body = m.body;
+  g.userData.mixer = m.mixer;
+  g.userData.phase = Math.random() * Math.PI * 2;
   g.scale.setScalar(targetRadius());
   placeOnSphere(g, spec.az, spec.el, S.target);
   g.userData.spec = spec;
@@ -629,7 +659,7 @@ function sweep(type, f0, f1, dur, vol, delay = 0, vib = 0) {
 const HIT_SFX = {
   symbol: () => { beep(2350, 0.28, 'sine', 0.06); beep(3520, 0.2, 'sine', 0.035); sweep('triangle', 900, 300, 0.06, 0.08); },
   slime: () => { sweep('sine', 260, 900, 0.1, 0.14); sweep('sine', 900, 500, 0.12, 0.07, 0.1); },
-  bat: () => { sweep('square', 1600, 2700, 0.05, 0.035); sweep('square', 2500, 1800, 0.06, 0.03, 0.06); },
+  demon: () => { sweep('sawtooth', 420, 150, 0.16, 0.05); sweep('square', 1400, 2400, 0.05, 0.025, 0.08); },
   mushroom: () => { sweep('triangle', 700, 240, 0.18, 0.14); },
   ghost: () => { sweep('sine', 900, 260, 0.5, 0.09, 0, 8); },
 };
@@ -1158,12 +1188,16 @@ function updateFx(now) {
     const o = fxObj[i];
     if (now - o.t0 >= o.dur) { scene.remove(o.obj); o.dispose(); fxObj.splice(i, 1); } else o.update(now);
   }
-  // 몬스터는 살짝 둥실거린다
+  // 몬스터는 제자리 대기 동작을 한다 (모델이 없을 때는 몸통만 둥실거림)
+  const dt = Math.min(0.1, (now - (fxLast || now)) / 1000);
+  fxLast = now;
   for (const g of targetGroup.children) {
-    const b = g.userData.body;
-    if (b) b.position.y = Math.sin(now / 280 + g.userData.phase) * 0.05;
+    const mx = g.userData.mixer, b = g.userData.body;
+    if (mx) mx.update(dt);
+    else if (b) b.position.y = Math.sin(now / 280 + g.userData.phase) * 0.05;
   }
 }
+let fxLast = 0;
 
 // 웨이브를 깼을 때: 정해진 시간이 지났으면 세션 끝, 아니면 잠깐 쉬고 다음 웨이브.
 // 쉬는 동안(지령이 없을 때)만 알림이 뜨므로 지령~명중 측정에는 들어가지 않는다.
@@ -1614,6 +1648,8 @@ $('btnDesk').onclick = async () => { await fontsReady; initAudio(); startSession
   renderCvs();
   renderHistory();
   anchorField();
+  prewarmTargets();
+  $('btnDesk').disabled = false;
   let ok = false;
   try { ok = !!navigator.xr && await navigator.xr.isSessionSupported('immersive-vr'); } catch { ok = false; }
   $('btnVR').disabled = !ok;
@@ -1626,6 +1662,15 @@ $('btnDesk').onclick = async () => { await fontsReady; initAudio(); startSession
 if (location.search.includes('debug')) {
   window.__dbg = {
     game, log: () => log, tick: () => loop(), click: (i) => panel.click(i), panelTitle: () => panel.spec && panel.spec.title,
+    // 그리기 부담: 그리기 호출 수와 삼각형 수 (마지막 프레임)
+    load: () => { loop(); const r = renderer.info.render; return { calls: r.calls, tris: r.triangles }; },
+    // 손에 드는 권총을 눈앞에 띄워 모양을 본다 (브라우저 확인용)
+    gunPreview(on = true) {
+      if (window.__gp) { camera.remove(window.__gp); window.__gp = null; }
+      if (!on) return;
+      const g = makeGun(); g.position.set(0.12, -0.12, -0.45); g.rotation.y = 0.5;
+      camera.add(g); window.__gp = g;
+    },
     look: (yawDeg, pitchDeg = 0) => { mouse.yaw = yawDeg * DEG; mouse.pitch = pitchDeg * DEG; },
     pickWeapon: (i) => chooseWeapon(armory.items[i]),
     owl: () => ({ shown: owl.shown, vis: owl.group.visible, bubble: owl.bubble.mesh.visible, talkLeft: owl.talkUntil - performance.now() }),

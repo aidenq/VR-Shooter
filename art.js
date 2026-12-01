@@ -3,6 +3,7 @@
 // 배경은 고정된 씨앗값으로 만들어서 모든 참가자와 모든 스테이지가 똑같은 장면을 본다.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { GL, cloneSkinned } from './models.js';
 
 export const DEG = Math.PI / 180;
 export const FONT = '"Noto Sans KR", "Malgun Gothic", sans-serif';
@@ -659,26 +660,133 @@ function brows(p, y, z, gap, ang = 0.38, s = 1) {
 export function makeMarker() { return new THREE.Mesh(G.marker, MAT.marker); }
 export function makeHalo() { return new THREE.Mesh(G.halo, MAT.halo); }
 
-// 문양 방패 과녁 (반지름 1)
+// ============================================================
+// 불러온 모델(models.js) 다듬기
+// ============================================================
+const V = () => new THREE.Vector3();
+const lambertCache = new Map();
+// glTF의 PBR 재질을 Quest에서 가벼운 Lambert 재질로 바꾼다 (같은 재질은 한 번만 만든다)
+function lambert(m) {
+  if (!lambertCache.has(m.uuid)) {
+    lambertCache.set(m.uuid, new THREE.MeshLambertMaterial({
+      name: m.name, map: m.map, color: m.color, alphaTest: m.alphaTest, transparent: m.transparent, side: m.side,
+    }));
+  }
+  return lambertCache.get(m.uuid);
+}
+function cloneLambert(src) {
+  const m = src.clone(true);
+  m.traverse((o) => { if (o.isMesh) o.material = lambert(o.material); });
+  return m;
+}
+// 부모 없는 묶음 안에서 잰 실제 꼭짓점 범위
+function boxOf(holder) { holder.updateMatrixWorld(true); return new THREE.Box3().setFromObject(holder, true); }
+// 모델을 묶음에 넣고, 가장 긴 변(axes 중)이 size가 되게 줄인 뒤 가운데를 원점에 둔다
+function fitted(model, size, axes = 'xyz') {
+  const holder = new THREE.Group();
+  holder.add(model);
+  const sz = boxOf(holder).getSize(V());
+  model.scale.multiplyScalar(size / Math.max(...[...axes].map((a) => sz[a])));
+  model.position.sub(boxOf(holder).getCenter(V()));
+  return holder;
+}
+
+// 문양 방패 과녁 (반지름 1). 방패는 KayKit 나무 방패, 없으면 코드로 만든 판
+let shieldTpl = null;
 export function makeShield(shapeKey, hex) {
   const g = new THREE.Group();
-  const board = new THREE.Mesh(G.board, MAT.wood);
-  const rim = new THREE.Mesh(G.rim, MAT.iron); rim.position.z = 0.02;
-  g.add(board, rim);
-  for (let i = 0; i < 8; i++) {
-    const a = i * Math.PI / 4 + Math.PI / 8;
-    const s = new THREE.Mesh(G.stud, MAT.iron); s.position.set(Math.cos(a) * 0.82, Math.sin(a) * 0.82, 0.03);
-    g.add(s);
+  let front = 0.03;
+  if (GL.shield) {
+    if (!shieldTpl) {
+      const holder = fitted(cloneLambert(GL.shield.scene), 2, 'xy');
+      shieldTpl = { holder, front: boxOf(holder).max.z };
+    }
+    g.add(shieldTpl.holder.clone(true));
+    front = shieldTpl.front;
+  } else {
+    const board = new THREE.Mesh(G.board, MAT.wood);
+    const rim = new THREE.Mesh(G.rim, MAT.iron); rim.position.z = 0.02;
+    g.add(board, rim);
+    for (let i = 0; i < 8; i++) {
+      const a = i * Math.PI / 4 + Math.PI / 8;
+      const s = new THREE.Mesh(G.stud, MAT.iron); s.position.set(Math.cos(a) * 0.82, Math.sin(a) * 0.82, 0.03);
+      g.add(s);
+    }
   }
-  const out = new THREE.Mesh(G[shapeKey], MAT.ink); out.scale.setScalar(1.16); out.position.z = 0.05;
-  const sym = new THREE.Mesh(G[shapeKey], paint(hex)); sym.position.z = 0.07;
+  // 문양은 방패 가장 앞(가운데 쇠 장식)보다 조금 앞에 그린다
+  const out = new THREE.Mesh(G[shapeKey], MAT.ink); out.scale.setScalar(1.16); out.position.z = front + 0.02;
+  const sym = new THREE.Mesh(G[shapeKey], paint(hex)); sym.position.z = front + 0.04;
   g.add(out, sym);
   return g;
 }
 
-// 몬스터 (방패 과녁과 겉보기 크기가 비슷하도록 MON_FIT으로 맞춤). body만 둥실거린다.
-const MON_FIT = { slime: [1.12, 0.03], bat: [1.2, -0.03], mushroom: [1.2, 0.15], ghost: [1.1, 0.05] };
+// 몬스터: Quaternius 몬스터 모델. 몸통 색(body)만 지령 색으로 바꾸고, 제자리 대기 동작을 반복한다.
+// size = 가장 긴 변(가로·세로) 길이. 반지름 1 과녁과 겉보기 크기가 비슷하게 맞춤.
+const MON = {
+  slime: { body: 0x3d5235, anim: 'Idle', size: 2.15 },
+  demon: { body: 0x721923, anim: 'Flying_Idle', size: 2.9 },
+  mushroom: { body: 0x2a6f8b, anim: 'Idle', size: 2.4 },
+  ghost: { body: 0x2a1030, anim: 'Flying_Idle', size: 2.5 },
+};
+const monMat = new Map(), monFit = {};
+// 32×32 색 아틀라스에서 몸통 색 칸만 새 색으로 칠한 텍스처
+function recolorAtlas(img, from, to) {
+  const c = document.createElement('canvas');
+  c.width = img.width; c.height = img.height;
+  const x = c.getContext('2d');
+  x.drawImage(img, 0, 0);
+  const d = x.getImageData(0, 0, c.width, c.height);
+  const f = [(from >> 16) & 255, (from >> 8) & 255, from & 255], t = [(to >> 16) & 255, (to >> 8) & 255, to & 255];
+  for (let i = 0; i < d.data.length; i += 4) {
+    if (Math.abs(d.data[i] - f[0]) + Math.abs(d.data[i + 1] - f[1]) + Math.abs(d.data[i + 2] - f[2]) < 12) {
+      d.data[i] = t[0]; d.data[i + 1] = t[1]; d.data[i + 2] = t[2];
+    }
+  }
+  x.putImageData(d, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.flipY = false; tex.colorSpace = THREE.SRGBColorSpace;
+  tex.magFilter = tex.minFilter = THREE.NearestFilter; tex.generateMipmaps = false;
+  return tex;
+}
 export function makeMonster(kind, hex) {
+  const src = GL[kind], spec = MON[kind];
+  if (!src || !spec) return makeMonsterShape(kind === 'demon' ? 'bat' : kind, hex);
+  const clip = src.animations.find((a) => a.name === spec.anim) || src.animations[0];
+  if (!monFit[kind]) { // 동작 첫 자세로 한 번 재서 크기·가운데를 정한다
+    const probe = cloneSkinned(src.scene);
+    if (clip) { const mx = new THREE.AnimationMixer(probe); mx.clipAction(clip).play(); mx.update(0); }
+    const holder = new THREE.Group(); holder.add(probe);
+    const b = boxOf(holder), sz = b.getSize(V());
+    const s = spec.size / Math.max(sz.x, sz.y);
+    monFit[kind] = { s, off: b.getCenter(V()).multiplyScalar(-s) };
+  }
+  const key = kind + hex;
+  if (!monMat.has(key)) {
+    let map = null;
+    src.scene.traverse((o) => { if (o.isMesh && !map) map = o.material.map; });
+    monMat.set(key, new THREE.MeshToonMaterial({ map: recolorAtlas(map.image, spec.body, hex), gradientMap: TX.toon }));
+  }
+  const model = cloneSkinned(src.scene);
+  model.traverse((o) => { if (o.isMesh) { o.material = monMat.get(key); o.frustumCulled = false; } });
+  const fit = new THREE.Group();
+  fit.scale.setScalar(monFit[kind].s);
+  fit.position.copy(monFit[kind].off);
+  fit.add(model);
+  const root = new THREE.Group();
+  root.add(fit);
+  let mixer = null;
+  if (clip) {
+    mixer = new THREE.AnimationMixer(model);
+    const act = mixer.clipAction(clip);
+    act.play(); act.time = Math.random() * clip.duration; // 몬스터마다 동작이 엇갈리게
+    mixer.update(0);
+  }
+  return { root, body: null, mixer };
+}
+
+// 예전 코드 몬스터 (모델을 못 불러왔을 때). body만 둥실거린다.
+const MON_FIT = { slime: [1.12, 0.03], bat: [1.2, -0.03], mushroom: [1.2, 0.15], ghost: [1.1, 0.05] };
+function makeMonsterShape(kind, hex) {
   const body = new THREE.Group();
   const mat = toon(hex), dark = toon(darker(hex, 0.6));
   if (kind === 'slime') {
@@ -731,9 +839,58 @@ export function makeMonster(kind, hex) {
 }
 
 // ============================================================
-// 마법 리볼버 (컨트롤러 레이 방향 -Z로 총열이 향한다)
+// 마법 권총 (컨트롤러 레이 방향 -Z로 총열이 향한다)
+// Quaternius 해적 권총에 룬 보석을 박았다. 총구 끝은 (0, 0.004, -0.245): 조준선 시작점(MUZZLE)과 맞춤.
 // ============================================================
+let gunTpl = null;
+function gunTemplate() {
+  const p = cloneLambert(GL.pistol.scene);
+  p.rotation.y = Math.PI / 2; // 모델의 총열(+X)을 앞(-Z)으로
+  const holder = new THREE.Group();
+  holder.add(p);
+  let b = boxOf(holder);
+  p.scale.multiplyScalar(0.34 / (b.max.z - b.min.z)); // 길이 34 cm
+  b = boxOf(holder);
+  // 총구 중심 = 앞쪽 끝 3 cm 안 꼭짓점들의 평균
+  const tip = V(), w = V();
+  let n = 0;
+  holder.traverse((o) => {
+    if (!o.isMesh) return;
+    const pos = o.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      w.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+      if (w.z < b.min.z + 0.03) { tip.add(w); n++; }
+    }
+  });
+  tip.divideScalar(Math.max(1, n));
+  p.position.add(new THREE.Vector3(-tip.x, 0.004 - tip.y, -0.245 - b.min.z));
+  b = boxOf(holder);
+  return { holder, side: b.max.x, top: b.max.y };
+}
 export function makeGun() {
+  if (!GL.pistol) return makeGunShape();
+  if (!gunTpl) gunTpl = gunTemplate();
+  const g = new THREE.Group();
+  g.add(gunTpl.holder.clone(true));
+  const gemMat = new THREE.MeshBasicMaterial({ color: 0x5ff2ff });
+  const gem = new THREE.Mesh(new THREE.SphereGeometry(0.011, 12, 8), gemMat);
+  gem.position.set(gunTpl.side + 0.002, -0.012, -0.02); // 오른쪽 옆면, 방아쇠 위
+  g.add(gem);
+  const gem2 = gem.clone(); gem2.position.x = -gem.position.x; g.add(gem2); // 왼손으로 들어도 보이게
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: TX.dot, color: 0x5ff2ff, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+  glow.position.copy(gem.position); glow.scale.setScalar(0.05); g.add(glow);
+  const glow2 = glow.clone(); glow2.position.copy(gem2.position); g.add(glow2);
+  const flash = new THREE.Sprite(new THREE.SpriteMaterial({ map: TX.flash, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+  flash.position.set(0, 0.004, -0.26); flash.scale.setScalar(0.1); flash.visible = false; g.add(flash);
+  const drum = new THREE.Group(); // 예전 리볼버의 탄창 자리 (반동 코드가 돌린다)
+  g.add(drum);
+  // glow 두 개가 같은 재질을 나눠 쓰므로 색·밝기 변경이 양쪽에 함께 적용된다
+  glow2.material = glow.material;
+  g.userData = { flash, drum, gem: gemMat, glow };
+  return g;
+}
+// 예전 코드 리볼버 (모델을 못 불러왔을 때)
+function makeGunShape() {
   const g = new THREE.Group();
   const steel = new THREE.MeshLambertMaterial({ color: 0x4a4f5c, flatShading: true });
   const dark = new THREE.MeshLambertMaterial({ color: 0x23252c });
@@ -850,6 +1007,25 @@ export function makeBubble() {
 export function makeDisplayWeapon(kind) {
   const root = new THREE.Group(), g = new THREE.Group();
   root.add(g);
+  // KayKit 검·지팡이·석궁, 해적 권총 (가장 긴 변 길이로 크기를 맞춘다)
+  const pick = { sword: ['sword', 0.74], staff: ['staff', 0.9], bow: ['crossbow', 0.66] }[kind];
+  if (pick && GL[pick[0]]) {
+    let m = cloneLambert(GL[pick[0]].scene);
+    if (kind === 'bow') { // 개머리를 위로 세워 활대가 가로로 보이게, 조금 기울임
+      m.rotation.x = -Math.PI / 2 + 0.3;
+      const tilt = new THREE.Group();
+      tilt.add(m); tilt.rotation.set(0, 0.35, 0.6);
+      m = tilt;
+    }
+    g.add(fitted(m, pick[1]));
+    return root;
+  }
+  if (kind === 'gun' && GL.pistol) {
+    const gun = makeGun();
+    gun.rotation.y = -Math.PI / 2; // 옆모습
+    g.add(fitted(gun, 0.92));
+    return root;
+  }
   const steel = new THREE.MeshPhongMaterial({ color: 0xdfe6ee, shininess: 90, specular: 0x8a8a8a, flatShading: true });
   const gold = new THREE.MeshPhongMaterial({ color: 0xd9a845, shininess: 60, specular: 0x664422 });
   const wood = new THREE.MeshLambertMaterial({ color: 0x7a4a26 });
@@ -1081,6 +1257,24 @@ function place(g, pos, rotY = 0, s = 1) {
 function mergedMesh(list) {
   return new THREE.Mesh(mergeGeometries(list, false), new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }));
 }
+function mat4(pos, rotY, s) {
+  return new THREE.Matrix4().compose(pos, new THREE.Quaternion().setFromAxisAngle(Y, rotY), new THREE.Vector3(s, s, s));
+}
+// 같은 모델을 여러 자리에 놓는다. 그리기 호출을 줄이려고 부품마다 InstancedMesh 하나로 그린다.
+const _im = new THREE.Matrix4();
+function scatter(parent, name, mats) {
+  const src = GL[name];
+  if (!src || !mats.length) return;
+  src.scene.updateMatrixWorld(true);
+  src.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    const im = new THREE.InstancedMesh(o.geometry, lambert(o.material), mats.length);
+    mats.forEach((m, i) => im.setMatrixAt(i, _im.multiplyMatrices(m, o.matrixWorld)));
+    im.instanceMatrix.needsUpdate = true;
+    im.computeBoundingSphere();
+    parent.add(im);
+  });
+}
 
 export function buildWorld(scene, decor) {
   const R = rng(20261127);
@@ -1168,7 +1362,7 @@ export function buildWorld(scene, decor) {
   floorRune.rotation.x = -Math.PI / 2; floorRune.position.y = 0.02;
   decor.add(floorRune);
 
-  // 울타리, 나무, 바위, 풀 (옆과 뒤 위주, 하나로 합쳐 그리기)
+  // 울타리 (옆과 뒤, 하나로 합쳐 그리기)
   {
     const list = [];
     let prev = null;
@@ -1183,6 +1377,34 @@ export function buildWorld(scene, decor) {
       }
       prev = p;
     }
+    decor.add(mergedMesh(list));
+  }
+
+  // 나무·바위·풀·꽃: Quaternius 자연 모델 (옆과 뒤 위주, 정면 ±55° 안에는 낮은 풀만)
+  // 방향(45°씩 8칸)마다 따로 묶어서, 보이지 않는 쪽은 그리지 않게 한다 (Quest 부담 줄이기)
+  if (GL.Pine_1) {
+    const P = {};
+    const put = (name, az, d, s, y = 0) => {
+      const k = `${name}|${Math.floor(((az % 360) + 360) % 360 / 45)}`;
+      (P[k] = P[k] || []).push(mat4(at(az, d, y), R() * Math.PI * 2, s));
+    };
+    const TREES = ['Pine_1', 'Pine_2', 'Pine_5', 'CommonTree_3', 'CommonTree_5'];
+    for (let i = 0; i < 28; i++) put(TREES[(R() * TREES.length) | 0], rnd(74, 286), rnd(12, 40), rnd(0.7, 1.1));
+    for (let i = 0; i < 24; i++) {
+      let az = rnd(-180, 180);
+      if (Math.abs(az) < 55) az += az < 0 ? -60 : 60;
+      put(`Rock_Medium_${1 + (i % 3)}`, az, rnd(3.5, 24), rnd(0.12, 0.36), -0.05);
+    }
+    const GRASS = ['Grass_Common_Short', 'Grass_Common_Tall', 'Grass_Wispy_Short'];
+    for (let i = 0; i < 150; i++) {
+      const az = rnd(-180, 180), front = Math.abs(az) < 55;
+      put(front ? GRASS[0] : GRASS[i % 3], az, rnd(2.7, 22), front ? rnd(0.16, 0.24) : rnd(0.22, 0.4));
+    }
+    const DECO = [['Bush_Common_Flowers', 0.4, 0.65], ['Flower_3_Group', 0.25, 0.4], ['Flower_4_Group', 0.22, 0.35], ['Fern_1', 0.45, 0.7], ['Plant_1_Big', 0.25, 0.4]];
+    for (let i = 0; i < 32; i++) { const [n, a, b] = DECO[i % DECO.length]; put(n, rnd(62, 298), rnd(3.2, 16), rnd(a, b)); }
+    for (const k in P) scatter(decor, k.split('|')[0], P[k]);
+  } else {
+    const list = [];
     const leaves = [0x2d5a33, 0x25492c, 0x386b3a, 0x2f4f3f];
     for (let i = 0; i < 55; i++) {
       const az = rnd(72, 288), d = rnd(11, 42), h = rnd(3.5, 7.5), p = at(az, d), lc = leaves[i % 4];
@@ -1209,12 +1431,31 @@ export function buildWorld(scene, decor) {
     decor.add(mergedMesh(list));
   }
 
-  // 횃불 기둥 + 깃발 (양옆 ±58°)
+  // 훈련장 소품: KayKit 통·상자·검과 방패 (울타리 안쪽, 옆과 뒤). 앞면이 가운데를 보게 놓는다.
+  for (const [name, az, d, s, turn] of [
+    ['barrel', 80, 7.3, 0.42, 0.4], ['barrels', 90, 7.7, 0.42, 0], ['crates', -84, 7.4, 0.36, -0.3],
+    ['swordShield', -96, 8.15, 0.45, 0], ['barrel', -108, 7.6, 0.38, 1.2], ['crates', 150, 7.6, 0.4, 0.5],
+  ]) {
+    if (!GL[name]) continue;
+    const m = cloneLambert(GL[name].scene);
+    m.position.copy(at(az, d)).setY(name === 'swordShield' ? 0.55 : 0);
+    m.rotation.y = -az * DEG + turn;
+    m.scale.multiplyScalar(s);
+    decor.add(m);
+  }
+
+  // 횃불 기둥 + 깃발 (양옆 ±58°). 깃발은 KayKit 방패 문장 깃발, 없으면 그린 깃발
   const flames = [];
   {
     const stoneMat = new THREE.MeshLambertMaterial({ color: 0x8f8a9c, flatShading: true });
     const ironMat = new THREE.MeshLambertMaterial({ color: 0x3a3840, flatShading: true });
     const bannerMat = new THREE.MeshLambertMaterial({ map: TX.banner, side: THREE.DoubleSide, transparent: true, alphaTest: 0.5 });
+    let bannerTpl = null;
+    if (GL.banner) {
+      bannerTpl = fitted(cloneLambert(GL.banner.scene), 1.75, 'y');
+      const b = boxOf(bannerTpl);
+      bannerTpl.position.set(0, 3.13 - b.max.y, 0.45 - b.min.z); // 가로대 아래에 매달고 기둥 앞으로
+    }
     for (const az of [-58, 58]) {
       const g = new THREE.Group();
       g.position.copy(at(az, 5.4)); g.rotation.y = -az * DEG;
@@ -1224,7 +1465,8 @@ export function buildWorld(scene, decor) {
       part(new THREE.BoxGeometry(0.85, 0.25, 0.85), stoneMat, 3.37);
       part(new THREE.CylinderGeometry(0.42, 0.22, 0.32, 12), ironMat, 3.65);
       part(new THREE.BoxGeometry(1.1, 0.05, 0.05), ironMat, 3.1, 0.45);
-      part(new THREE.PlaneGeometry(0.85, 1.7), bannerMat, 2.24, 0.48);
+      if (bannerTpl) g.add(bannerTpl.clone(true));
+      else part(new THREE.PlaneGeometry(0.85, 1.7), bannerMat, 2.24, 0.48);
       for (let k = 0; k < 3; k++) {
         const f = new THREE.Sprite(new THREE.SpriteMaterial({ map: TX.flame, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
         f.position.set((k - 1) * 0.12, k === 1 ? 4.12 : 4.0, 0);
