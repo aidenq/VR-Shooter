@@ -87,14 +87,17 @@ const DEFAULTS = {
   pid: 'P1', order: 'ABC', cond: 'auto',
   near: 0.7, focal: 1.4, target: 6,
   sessionMin: 3, stageKills: 12, practice: true, practiceKills: 6, monsterKills: 3,
-  hudAngle: 20, hudDown: 10, nTargets: 4, targetAngle: 5, itiMs: 400, keepCmd: true, hideHud: true, music: true,
+  hudAngle: 20, hudDown: 10, nTargets: 4, targetAngle: 5, itiMin: 500, itiMax: 1200, keepCmd: true, hideHud: true, music: true,
 };
+// 다음 지령까지의 간격(ms)은 itiMin~itiMax에서 시행마다 무작위로 고른다 (참가자가 지령 시각을 예상하지 못하게).
+// itiMin은 명중 효과(0.38초)가 다음 지령 전에 끝나도록 400 ms보다 짧게 두지 않는다.
+const ITI_FLOOR = 400;
 const FIELDS = [
   ['pid', 'text'], ['order', 'text'], ['cond', 'text'],
   ['near', 'num'], ['focal', 'num'], ['target', 'num'],
   ['sessionMin', 'num'], ['stageKills', 'num'], ['practice', 'check'], ['practiceKills', 'num'], ['monsterKills', 'num'],
   ['hudAngle', 'num'], ['hudDown', 'num'], ['nTargets', 'num'], ['targetAngle', 'num'],
-  ['itiMs', 'num'], ['keepCmd', 'check'], ['hideHud', 'check'], ['music', 'check'],
+  ['itiMin', 'num'], ['itiMax', 'num'], ['keepCmd', 'check'], ['hideHud', 'check'], ['music', 'check'],
 ];
 function lsGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
 function lsSet(k, v) { try { localStorage.setItem(k, v); } catch { /* 저장 불가 */ } }
@@ -122,6 +125,8 @@ function readForm() {
   s.stageKills = Math.max(1, Math.round(s.stageKills));
   s.practiceKills = Math.max(1, Math.round(s.practiceKills));
   s.monsterKills = Math.max(0, Math.round(s.monsterKills));
+  s.itiMin = Math.max(ITI_FLOOR, Math.round(s.itiMin));
+  s.itiMax = Math.max(s.itiMin, Math.round(s.itiMax));
   if (!s.pid) s.pid = 'P';
   return s;
 }
@@ -1002,7 +1007,7 @@ const game = {
   phase: 'idle',   // idle | starting | weapon | choosing | intro | play | clear | survey | final | done | paused
   rounds: [], ri: 0, R: null, T: null, nextTrialAt: 0,
   sessionId: '', fb: null, lastCmd: '', startFrames: 0, xrSession: null, pausedFrom: null,
-  gunEquipped: false, subtitle: null, reanchor: 0, hudHoldUntil: 0,
+  gunEquipped: false, subtitle: null, reanchor: 0, hudNoticeUntil: 0, nextIti: 0,
 };
 let log = { trials: [], rounds: [], prefs: null };
 
@@ -1145,10 +1150,18 @@ function startRound() {
     score: 0, combo: 0, maxCombo: 0, hits: 0, wrongs: 0, misses: 0, n: 0 };
   game.T = null;
   game.fb = null;
-  game.nextTrialAt = now + 800;
+  game.hudNoticeUntil = 0;
+  scheduleNextTrial(now + 400);
   game.phase = 'play';
   hud.key = '';
-  hud.group.visible = true;
+}
+
+// 다음 지령이 뜨는 시각을 정한다: from(명중한 탄환이 닿은 때, 웨이브 알림이 끝난 때 등)에서 무작위 간격 뒤.
+// 지령 시각이 늘 같으면 참가자가 지령이 뜨기 전에 HUD로 눈을 옮겨 두어, 표적 → HUD 전환이 측정 밖으로 빠진다.
+function scheduleNextTrial(from) {
+  const iti = S.itiMin + Math.random() * (S.itiMax - S.itiMin);
+  game.nextIti = Math.round(iti);
+  game.nextTrialAt = from + iti;
 }
 
 function newTrial(now) {
@@ -1158,8 +1171,9 @@ function newTrial(now) {
   do { specs = genTargets(S.nTargets); } while (cmdOf(specs[0], kind) === game.lastCmd);
   game.lastCmd = cmdOf(specs[0], kind);
   R.n++;
+  game.fb = null; // 앞 시행의 "명중!" 같은 표시가 새 지령의 안내를 덮지 않게
   game.T = { n: R.n, kind, specs, cmd: cmdOf(specs[0], kind), state: 'read',
-    tCmd: now, tConfirm: 0, tHit: 0, wrong: 0, miss: 0, early: 0 };
+    tCmd: now, tConfirm: 0, tHit: 0, wrong: 0, miss: 0, early: 0, iti: game.nextIti };
 }
 
 function confirmCmd() {
@@ -1172,7 +1186,7 @@ function confirmCmd() {
 }
 
 // 판정과 기록은 방아쇠를 당긴 순간에 한다 (명중 시각 = 지금). 명중·오답 효과는 탄환이 닿는 delay ms 뒤에 보인다.
-// 다음 지령은 탄환이 닿은 뒤 itiMs 뒤라서, 명중 효과(0.38초)는 여전히 다음 지령 전에 끝난다.
+// 다음 지령은 탄환이 닿은 뒤 무작위 간격(itiMin~itiMax, 400 ms 이상) 뒤라서, 명중 효과(0.38초)는 다음 지령 전에 끝난다.
 function shoot(res, ctrl, delay = 0) {
   const T = game.T, R = game.R;
   if (!T) return;
@@ -1188,7 +1202,7 @@ function shoot(res, ctrl, delay = 0) {
     R.score += gain;
     game.fb = { text: `${T.kind === 'monster' ? '처치!' : '명중!'} +${gain} EXP`, color: '#9dffb0', until: now + delay + 700 };
     colliders = []; // 탄환이 날아가는 동안 다른 표적이 맞지 않게
-    game.hudHoldUntil = now + delay; // HUD("명중!")도 탄환이 닿을 때 다시 보인다
+    // HUD는 다음 지령과 함께 다시 나타난다. 명중 표시는 표적 자리의 "+경험치" 글자와 소리, 진동으로만 준다.
     const combo = R.combo;
     after(delay, () => {
       if (g.parent !== targetGroup) return; // 그사이 일시정지 등으로 치워졌으면 효과 없음
@@ -1199,7 +1213,7 @@ function shoot(res, ctrl, delay = 0) {
     });
     logTrial(T, true);
     game.T = null;
-    game.nextTrialAt = now + delay + S.itiMs;
+    scheduleNextTrial(now + delay);
   } else {
     T.wrong++; R.wrongs++; R.combo = 0;
     game.fb = { text: '목표가 아니에요!', color: '#ff8b7b', until: now + delay + 600 };
@@ -1242,7 +1256,7 @@ function popAndClear(hit, gain, now) {
   for (const g of [...targetGroup.children]) if (g !== hit) targetGroup.remove(g);
   colliders = [];
   fx.push({ obj: hit, t0: now, dur: 180, base: hit.scale.x, kind: 'pop' });
-  // 효과는 다음 지령(itiMs 뒤)보다 먼저 끝나게 짧게 둔다
+  // 효과는 다음 지령(400 ms 이상 뒤)보다 먼저 끝나게 짧게 둔다
   const r = targetRadius();
   hit.getWorldPosition(_w);
   const toEye = camera.getWorldPosition(new THREE.Vector3()).sub(_w).normalize().multiplyScalar(r * 0.8);
@@ -1305,7 +1319,8 @@ function waveCleared(now) {
   chime([784, 1047, 1319], 0.07, 0.08, 0.3);
   const msg = `웨이브 ${done} 클리어!` + (up ? ' 리볼버 강화' : '') + (R.finalWave ? ' · 마지막 웨이브' : '');
   game.fb = { text: msg, color: '#ffd27a', until: now + 2000 };
-  game.nextTrialAt = now + 2200;
+  game.hudNoticeUntil = now + 2000; // 알림이 보이는 동안만 HUD를 띄우고, 다음 지령 전에는 다시 숨긴다
+  scheduleNextTrial(now + 2000);
 }
 
 function endRound() {
@@ -1455,9 +1470,9 @@ function resumeGame() {
   if (from.phase === 'play') {
     panel.hide();
     game.R.endAt += performance.now() - from.t; // 쉬는 동안은 세션 시간에 넣지 않음
-    game.nextTrialAt = performance.now() + 800;
+    game.hudNoticeUntil = 0;
+    scheduleNextTrial(performance.now() + 400);
     hud.key = '';
-    hud.group.visible = true;
   } else if (from.spec) {
     panel.show(from.spec);
   } else {
@@ -1506,7 +1521,7 @@ function logTrial(T, completed, paused = false) {
     practice: R.practice ? 1 : 0, cond: R.cond, cond_name: COND[R.cond].name,
     hud_dist_m: R.hudDist, target_dist_m: S.target, wave: R.wave, trial: T.n, target_kind: T.kind, command: T.cmd,
     target_az_deg: T.specs[0].az, target_el_deg: T.specs[0].el,
-    t_in_round_ms: r1(T.tCmd - R.startT),
+    t_in_round_ms: r1(T.tCmd - R.startT), iti_ms: T.iti ?? '',
     read_ms: T.tConfirm ? r1(T.tConfirm - T.tCmd) : '',
     aim_ms: T.tHit ? r1(T.tHit - T.tConfirm) : '',
     total_ms: T.tHit ? r1(T.tHit - T.tCmd) : '',
@@ -1569,6 +1584,7 @@ function summaryHTML(pid) {
   const rows = ['A', 'B', 'C'].map((c) => {
     const ts = trials.filter((t) => t.cond === c), rd = rounds.filter((r) => r.cond === c);
     return `<tr><td>${c} ${COND[c].label}</td><td>${ts.length}</td>
+      <td>${fmt(median(ts.map((t) => t.total_ms).filter((x) => x !== '' && x != null)))}</td>
       <td>${fmt(median(ts.map((t) => t.read_ms)))}</td><td>${fmt(median(ts.map((t) => t.aim_ms)))}</td>
       <td>${ts.reduce((n, t) => n + t.wrong_hits, 0)}</td>
       <td>${rd.length ? rd.map((r) => r.eye_fatigue).join('/') : '–'}</td>
@@ -1576,7 +1592,7 @@ function summaryHTML(pid) {
   }).join('');
   const pref = prefs ? `<p class="note">가장 편했던 조건: ${prefs.comfort} · 가장 하기 좋았던 조건: ${prefs.play}</p>` : '';
   return `<p class="note"><b>${pid}</b> · 이 기기에 저장된 세션 ${sessions.length}개를 합친 결과</p>
-    <table><thead><tr><th>조건</th><th>시행</th><th>읽기 중앙값(ms)</th><th>조준 중앙값(ms)</th><th>오답</th><th>눈 피로</th><th>어지러움</th></tr></thead>
+    <table><thead><tr><th>조건</th><th>시행</th><th>왕복 중앙값(ms)</th><th>읽기 중앙값(ms)</th><th>조준 중앙값(ms)</th><th>오답</th><th>눈 피로</th><th>어지러움</th></tr></thead>
     <tbody>${rows}</tbody></table>${pref}`;
 }
 function renderCvs() {
@@ -1669,8 +1685,10 @@ function loop() {
     const st = hudState(now);
     const key = JSON.stringify(st);
     if (key !== hud.key) { hud.key = key; drawHUD(st); }
-    // 확인 뒤 표적을 찾는 동안에는 HUD를 숨겨 표적을 가리지 않게 한다
-    hud.group.visible = !(S.hideHud && ((game.T && game.T.state === 'aim') || now < game.hudHoldUntil));
+    // HUD는 지령을 읽는 동안과 웨이브 사이 알림 때만 보인다. 확인 뒤 표적을 찾는 동안(표적을 볼 때 두 겹으로 보이지 않게)과
+    // 명중 뒤 다음 지령까지(지령이 뜨기 전에 HUD 거리에 눈을 맞춰 두지 못하게)는 숨긴다.
+    const T = game.T;
+    hud.group.visible = !S.hideHud || (T ? T.state === 'read' : now < game.hudNoticeUntil);
   } else if (sub) {
     const key = 'sub|' + sub.speaker + '|' + sub.text;
     if (key !== hud.key) { hud.key = key; drawSubtitleHUD(sub); }
@@ -1789,6 +1807,7 @@ if (location.search.includes('debug')) {
       return w && { type: w.type, dist: +w.dist.toFixed(2) };
     },
     hudWorld: () =>hud.mesh.getWorldPosition(new THREE.Vector3()).toArray().map((v) => +v.toFixed(3)),
+    hudVisible: () => hud.group.visible,
     anchor: () => ({ pos: anchor.pos.toArray(), yaw: anchor.yaw / DEG }),
     pickWeapon: (i) => chooseWeapon(armory.items[i]),
     owl: () => ({ shown: owl.shown, vis: owl.group.visible, bubble: owl.bubble.mesh.visible, talkLeft: owl.talkUntil - performance.now() }),
