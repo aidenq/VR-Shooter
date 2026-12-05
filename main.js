@@ -3,7 +3,7 @@ import {
   DEG, initArt, TX, buildWorld, canvasTex, drawQuest, drawPanel,
   makeShield, makeMonster, makeGun, makeMarker, makeHalo, makeBurst, makeFloatText,
   makeDisplayWeapon, dimModel, makePedestal, makeWeaponLabel, makeTitlePlane, makeVoidDust, drawSubtitle,
-  makeOwl, makeBubble, makeBullet, makeImpact,
+  makeOwl, makeBubble, makeBullet, makeImpact, drawConcept,
 } from './art.js';
 import { loadModels } from './models.js';
 import { makeShootables } from './props.js';
@@ -220,7 +220,7 @@ const anchor = { pos: DESK_EYE.clone(), yaw: 0 };
 function anchorAll() {
   const h = headPose();
   anchor.pos.copy(h.pos); anchor.yaw = h.yaw;
-  for (const g of [field, armory.group, hud.group]) { g.position.copy(h.pos); g.rotation.set(0, h.yaw, 0); }
+  for (const g of [field, armory.group, hud.group, concept.group]) { g.position.copy(h.pos); g.rotation.set(0, h.yaw, 0); }
   decor.position.set(h.pos.x, 0, h.pos.z);
   decor.rotation.set(0, h.yaw, 0);
   buildMarkers();
@@ -445,6 +445,79 @@ function drawHUD(st) {
 function drawSubtitleHUD(sub) {
   drawSubtitle(hud.ctx, 1024, 512, sub);
   hud.tex.needsUpdate = true;
+}
+
+// ============================================================
+// 부스 체험 모드: 기록을 남기지 않고, HUD 거리를 썸스틱(브라우저는 ← → 또는 1·2·3)으로 바로 바꿔 본다.
+// HUD는 계속 보여서 표적을 볼 때 HUD가 두 겹으로 보이는지 느껴 볼 수 있다.
+// 오른쪽 설명판에 지금 거리, 위에서 본 두 눈·HUD·표적, 조건별 거리 단서와 체험자의 왕복 시간을 보여 준다.
+// ============================================================
+const BOOTH_ORDER = ['A', 'B', 'C'];
+const IPD = 0.063; // 계산에 쓰는 눈 사이 거리 (m)
+const vergDeg = (d) => 2 * Math.atan(IPD / 2 / d) / DEG; // 거리 d를 볼 때 두 눈이 모이는 각
+const concept = (() => {
+  const W = 1024, H = 860, w = 0.95, AZ = 54, D = 1.6; // 정면에서 오른쪽 54°, 1.6 m (표적 자리 ±32° 밖)
+  const { ctx, tex } = canvasTex(W, H);
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, w * H / W),
+    new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, fog: false }));
+  mesh.position.set(Math.sin(AZ * DEG) * D, -0.1, -Math.cos(AZ * DEG) * D);
+  mesh.rotation.y = -AZ * DEG; // 눈을 향하게
+  mesh.renderOrder = 998;
+  const group = new THREE.Group();
+  group.add(mesh);
+  group.visible = false;
+  scene.add(group);
+  return { W, H, ctx, tex, mesh, group, key: '' };
+})();
+function conceptSpec() {
+  const dT = S.target, dF = S.focal;
+  const row = (title, cap, f, fmt) => {
+    const v = Object.fromEntries(BOOTH_ORDER.map((k) => [k, f(k)]));
+    const mx = Math.max(1e-9, ...BOOTH_ORDER.map((k) => v[k]).filter(Number.isFinite));
+    return {
+      title, cap,
+      vals: Object.fromEntries(BOOTH_ORDER.map((k) => [k, Number.isFinite(v[k]) ? fmt(v[k]) : '–'])),
+      w: Object.fromEntries(BOOTH_ORDER.map((k) => [k, Number.isFinite(v[k]) ? v[k] / mx : 0])),
+    };
+  };
+  const dpt = (x) => `${x.toFixed(2)} D`;
+  return {
+    cur: game.boothCond,
+    conds: BOOTH_ORDER.map((k) => ({ k, label: COND[k].label, d: hudDistOf(k) })),
+    focal: dF, target: dT,
+    rows: [
+      row('수렴 전환', 'HUD ↔ 표적, 눈을 모으는 정도 변화', (k) => Math.abs(1 / hudDistOf(k) - 1 / dT), dpt),
+      row('수렴–조절 충돌', 'HUD를 볼 때, 초점 거리와 어긋남', (k) => Math.abs(1 / hudDistOf(k) - 1 / dF), dpt),
+      row('양안 시차 (두 겹)', '표적을 볼 때 HUD가 어긋나 보이는 각', (k) => Math.abs(vergDeg(hudDistOf(k)) - vergDeg(dT)), (x) => `${x.toFixed(1)}°`),
+      row('내 왕복 시간', '지령 → 명중 중앙값 · 기록 안 됨',
+        (k) => median(game.boothRt[k]), (x) => `${Math.round(x).toLocaleString()} ms`),
+    ],
+    hint: (game.mode === 'vr' ? '썸스틱 ← → 로 거리 바꾸기' : '← → 또는 1·2·3 키로 거리 바꾸기')
+      + ` · 계산 기준: 초점 ${dF} m, 눈 사이 ${IPD * 1000} mm`,
+  };
+}
+function drawConceptPanel() {
+  const s = conceptSpec();
+  const key = JSON.stringify(s);
+  if (key === concept.key) return;
+  concept.key = key;
+  drawConcept(concept.ctx, concept.W, concept.H, s);
+  concept.tex.needsUpdate = true;
+}
+// step: -1 가까이 쪽, +1 먼 쪽 / to: 'A'·'B'·'C'로 바로
+function boothSwitch(step, to) {
+  if (!game.booth || !['intro', 'play'].includes(game.phase)) return;
+  const i = BOOTH_ORDER.indexOf(game.boothCond);
+  const j = to ? BOOTH_ORDER.indexOf(to) : Math.max(0, Math.min(BOOTH_ORDER.length - 1, i + step));
+  if (j === i) { beep(200, 0.06, 'square', 0.03); return; }
+  game.boothCond = BOOTH_ORDER[j];
+  const d = hudDistOf(game.boothCond);
+  setHudDistance(d);
+  if (game.R) { game.R.cond = game.boothCond; game.R.hudDist = d; }
+  if (game.T) game.T.mixed = true; // 지령 중간에 바꾼 시행은 왕복 시간에 넣지 않는다
+  hud.key = '';
+  sweep('sine', j > i ? 520 : 940, j > i ? 940 : 520, 0.12, 0.06);
+  haptic(null, 0.25, 30);
 }
 
 // ============================================================
@@ -827,7 +900,7 @@ for (let i = 0; i < 2; i++) {
   reticle.renderOrder = 1001;
   reticle.visible = false;
   scene.add(reticle);
-  c.userData = { line, reticle, gun, src: null, prevBtn: false, prevPause: false };
+  c.userData = { line, reticle, gun, src: null, prevBtn: false, prevPause: false, stickArmed: true };
   c.visible = false;
   c.addEventListener('connected', (e) => { c.userData.src = e.data; c.visible = !e.data.hand; });
   c.addEventListener('disconnected', () => { c.userData.src = null; c.visible = false; reticle.visible = false; });
@@ -842,7 +915,7 @@ function controllerRay(c) {
   return raycaster;
 }
 
-// A/X(4번) = 확인, B/Y(5번) = 일시정지
+// A/X(4번) = 확인, B/Y(5번) = 일시정지, 부스 체험 모드에서 썸스틱 좌우 = HUD 거리 바꾸기
 function pollButtons() {
   for (const c of controllers) {
     const gp = c.userData.src && c.userData.src.gamepad;
@@ -853,6 +926,12 @@ function pollButtons() {
     if (p && !c.userData.prevPause) togglePause();
     c.userData.prevBtn = a;
     c.userData.prevPause = p;
+    if (game.booth) {
+      const ax = gp.axes || [];
+      const x = ax.length >= 4 ? ax[2] : (ax[0] || 0); // xr-standard: 2번이 썸스틱 좌우
+      if (Math.abs(x) < 0.3) c.userData.stickArmed = true;
+      else if (c.userData.stickArmed && Math.abs(x) > 0.7) { c.userData.stickArmed = false; boothSwitch(x > 0 ? 1 : -1); }
+    }
   }
 }
 
@@ -939,7 +1018,13 @@ addEventListener('keydown', (e) => {
   if (game.mode !== 'desktop') return;
   if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) onConfirm(); }
   else if (e.code === 'Escape') togglePause();
+  else if (game.booth && !e.repeat) {
+    if (e.code === 'ArrowLeft') boothSwitch(-1);
+    else if (e.code === 'ArrowRight') boothSwitch(1);
+    else if (['Digit1', 'Digit2', 'Digit3'].includes(e.code)) boothSwitch(0, BOOTH_ORDER[+e.code.slice(-1) - 1]);
+  }
 });
+const HELP_HTML = $('help').innerHTML;
 function resetDeskCamera() {
   mouse.yaw = 0; mouse.pitch = 0;
   camera.position.copy(DESK_EYE);
@@ -1008,6 +1093,7 @@ const game = {
   rounds: [], ri: 0, R: null, T: null, nextTrialAt: 0,
   sessionId: '', fb: null, lastCmd: '', startFrames: 0, xrSession: null, pausedFrom: null,
   gunEquipped: false, subtitle: null, reanchor: 0, hudNoticeUntil: 0, nextIti: 0,
+  booth: false, boothCond: 'A', boothRt: { A: [], B: [], C: [] }, // 부스 체험 모드
 };
 let log = { trials: [], rounds: [], prefs: null };
 
@@ -1033,19 +1119,36 @@ function planNext(pid, order, cond) {
   return { cond: cond === 'auto' ? (auto || order[0]) : cond, no: done.length + 1, done, auto };
 }
 
-function startSession(mode) {
-  S = readForm();
-  lsSet('hudexp.settings', JSON.stringify(S));
+// booth = 부스 체험 모드: 메뉴의 거리 값만 쓰고, 설정·기록을 이 기기에 저장하지 않는다.
+// 기초 훈련·설문 없이 웨이브가 끝없이 이어지고, HUD는 계속 보인다 (실험 모드의 숨기기 규칙은 끔).
+function startSession(mode, booth = false) {
+  game.booth = booth;
+  if (booth) {
+    S = { ...readForm(), practice: false, hideHud: false, keepCmd: true };
+  } else {
+    S = readForm();
+    lsSet('hudexp.settings', JSON.stringify(S));
+  }
   game.mode = mode;
   game.sessionId = stamp();
   log = { trials: [], rounds: [], prefs: null };
-  const plan = planNext(S.pid, S.order, S.cond);
-  game.cond = plan.cond;
-  game.sessionNo = plan.no;
   const rounds = [];
-  if (S.practice) rounds.push({ practice: true, cond: 'B', pos: 0, goal: S.practiceKills, monsters: Math.min(S.monsterKills, 2) });
-  rounds.push({ practice: false, cond: plan.cond, pos: plan.no, goal: S.stageKills, monsters: Math.min(S.monsterKills, S.stageKills) });
+  if (booth) {
+    game.boothCond = 'A';
+    game.boothRt = { A: [], B: [], C: [] };
+    concept.key = '';
+    game.cond = game.boothCond;
+    game.sessionNo = 0;
+    rounds.push({ practice: false, booth: true, cond: game.boothCond, pos: 0, goal: S.stageKills, monsters: Math.min(S.monsterKills, S.stageKills) });
+  } else {
+    const plan = planNext(S.pid, S.order, S.cond);
+    game.cond = plan.cond;
+    game.sessionNo = plan.no;
+    if (S.practice) rounds.push({ practice: true, cond: 'B', pos: 0, goal: S.practiceKills, monsters: Math.min(S.monsterKills, 2) });
+    rounds.push({ practice: false, cond: plan.cond, pos: plan.no, goal: S.stageKills, monsters: Math.min(S.monsterKills, S.stageKills) });
+  }
   game.rounds = rounds;
+  game.pausedFrom = null;
   game.ri = 0;
   game.lastCmd = '';
   game.gunEquipped = false;
@@ -1063,6 +1166,7 @@ function startSession(mode) {
   loadVoices();
   $('menu').hidden = true;
   $('help').hidden = mode !== 'desktop';
+  $('help').innerHTML = HELP_HTML + (booth ? ' · <b>← →</b> 또는 <b>1 2 3</b>: HUD 거리 · 설명판은 오른쪽' : '');
   if (mode === 'desktop') resetDeskCamera();
   game.phase = 'starting';
   game.startFrames = 3; // VR 첫 프레임의 머리 위치를 받은 뒤 안내판을 띄운다
@@ -1115,6 +1219,22 @@ function showIntro() {
   game.phase = 'intro';
   hud.group.visible = false;
   const r = game.rounds[game.ri];
+  if (r.booth) {
+    say('owlHello', 'owlHowTo');
+    const stick = game.mode === 'vr' ? '썸스틱 ← →' : '← → 또는 1·2·3 키';
+    panel.show({
+      kicker: 'HUD 거리 체험',
+      title: '부스 체험',
+      lines: [
+        `목표를 읽고 ${confirmKey()}, 나타난 적 중 목표를 ${shootKey()}!`,
+        `${stick}로 퀘스트 창 거리를 바꿔 보세요 (A 가까이 → C 표적과 같은 거리).`,
+        '표적을 볼 때 퀘스트 창이 두 겹으로 보이나요? 오른쪽 설명판도 보세요.',
+        `끝내기·다음 사람: ${pauseKey()}`,
+      ],
+      buttons: [{ label: '시작', onClick: startRound }],
+    });
+    return;
+  }
   if (r.practice) say('owlHello', 'owlHowTo');
   else say(game.sessionNo > 1 ? 'owlStartAgain' : 'owlStart');
   const lines = r.practice
@@ -1142,10 +1262,11 @@ function startRound() {
   hush(); // 사격하는 동안에는 교관이 말하지 않는다
   panel.hide();
   const r = game.rounds[game.ri];
+  if (r.booth) r.cond = game.boothCond; // 안내판에서 미리 바꿨을 수 있다
   const d = hudDistOf(r.cond);
   setHudDistance(d);
   const now = performance.now();
-  game.R = { ...r, hudDist: d, startT: now, endAt: now + S.sessionMin * 60000,
+  game.R = { ...r, hudDist: d, startT: now, endAt: r.booth ? Infinity : now + S.sessionMin * 60000, // 체험은 끝없이
     wave: 1, waveHits: 0, finalWave: false,
     score: 0, combo: 0, maxCombo: 0, hits: 0, wrongs: 0, misses: 0, n: 0 };
   game.T = null;
@@ -1172,7 +1293,7 @@ function newTrial(now) {
   game.lastCmd = cmdOf(specs[0], kind);
   R.n++;
   game.fb = null; // 앞 시행의 "명중!" 같은 표시가 새 지령의 안내를 덮지 않게
-  game.T = { n: R.n, kind, specs, cmd: cmdOf(specs[0], kind), state: 'read',
+  game.T = { n: R.n, kind, specs, cmd: cmdOf(specs[0], kind), state: 'read', cond: R.cond,
     tCmd: now, tConfirm: 0, tHit: 0, wrong: 0, miss: 0, early: 0, iti: game.nextIti };
 }
 
@@ -1212,6 +1333,7 @@ function shoot(res, ctrl, delay = 0) {
       popAndClear(g, gain, performance.now());
     });
     logTrial(T, true);
+    if (game.booth && !T.mixed) game.boothRt[T.cond].push(T.tHit - T.tCmd);
     game.T = null;
     scheduleNextTrial(now + delay);
   } else {
@@ -1458,9 +1580,11 @@ function togglePause() {
     lines: from.phase === 'play' ? ['계속하면 새 목표부터 시작합니다.'] : ['계속하면 하던 화면으로 돌아갑니다.'],
     buttons: [
       { label: '계속하기', onClick: resumeGame },
+      // 부스: 다음 사람이 헤드셋을 쓰면 그 사람의 정면으로 다시 잡고 무기 고르기부터
+      ...(game.booth ? [{ label: '다음 사람', onClick: () => { hush(); panel.hide(); startSession(game.mode, true); } }] : []),
       { label: game.mode === 'vr' ? 'VR 나가기' : '그만하기', onClick: abortToMenu },
     ],
-    footerL: '지금까지 기록은 저장되어 있습니다',
+    footerL: game.booth ? '체험 모드는 기록을 남기지 않습니다' : '지금까지 기록은 저장되어 있습니다',
   });
 }
 function resumeGame() {
@@ -1489,7 +1613,8 @@ function stopGame() {
   if (game.phase === 'play' && game.T) logTrial(game.T, false);
   if (game.sessionId && (log.trials.length || log.rounds.length)) saveSession();
   game.phase = 'idle'; game.mode = null; game.T = null; game.R = null;
-  game.subtitle = null; game.gunEquipped = false;
+  game.subtitle = null; game.gunEquipped = false; game.booth = false;
+  concept.group.visible = false;
   hush();
   musicStop();
   timers.length = 0;
@@ -1543,6 +1668,7 @@ function logRound(R) {
   saveSession();
 }
 function saveSession() {
+  if (game.booth) return; // 부스 체험은 기기에 기록을 남기지 않는다 (실험 기록·자동 조건 순서와 섞이지 않게)
   lsSet('hudexp.s.' + game.sessionId, JSON.stringify({
     sessionId: game.sessionId, settings: S, mode: game.mode, cond: game.cond, sessionNo: game.sessionNo,
     done: game.phase === 'done', log,
@@ -1653,7 +1779,7 @@ function renderNextInfo(setPractice) {
 function hudState(now) {
   const R = game.R, T = game.T;
   const st = { kills: R.waveHits, goal: R.goal, score: R.score, combo: R.combo,
-    wave: R.practice ? '' : R.finalWave ? '마지막 웨이브' : `웨이브 ${R.wave}` };
+    wave: R.booth ? `${R.cond} · ${R.hudDist} m` : R.practice ? '' : R.finalWave ? '마지막 웨이브' : `웨이브 ${R.wave}` };
   const fb = game.fb && now < game.fb.until ? game.fb : null;
   if (T) {
     if (T.state === 'read') { st.cmd = T.cmd; st.prompt = game.mode === 'vr' ? 'A/X 버튼으로 확인' : 'Space로 확인'; }
@@ -1698,6 +1824,8 @@ function loop() {
     hud.group.visible = false;
   }
   if (game.mode === 'vr') pollButtons();
+  concept.group.visible = game.booth && game.gunEquipped && ['intro', 'play', 'paused'].includes(game.phase);
+  if (concept.group.visible) drawConceptPanel();
   updateRays(now);
   updateFx(now);
   updateArmory(now);
@@ -1721,7 +1849,7 @@ const fontsReady = Promise.race([
   new Promise((r) => setTimeout(r, 3000)),
 ]).catch(() => {});
 
-async function enterVR() {
+async function enterVR(booth = false) {
   try {
     await fontsReady;
     initAudio();
@@ -1738,7 +1866,7 @@ async function enterVR() {
     game.xrSession = session;
     // Quest에서 정면 다시 맞추기(Meta 버튼 길게)를 하면, 다음 프레임의 머리 방향으로 공간 정면을 새로 잡는다
     try { renderer.xr.getReferenceSpace().addEventListener('reset', () => { game.reanchor = 2; }); } catch { /* 지원 안 함 */ }
-    startSession('vr');
+    startSession('vr', booth);
   } catch (e) {
     $('status').textContent = 'VR 시작 실패: ' + e.message;
   }
@@ -1755,8 +1883,10 @@ function onSessionEnd() {
   stopGame();
 }
 
-$('btnVR').onclick = enterVR;
+$('btnVR').onclick = () => enterVR(false);
 $('btnDesk').onclick = async () => { await fontsReady; initAudio(); startSession('desktop'); };
+$('btnBoothVR').onclick = () => enterVR(true);
+$('btnBoothDesk').onclick = async () => { await fontsReady; initAudio(); startSession('desktop', true); };
 
 (async () => {
   fillForm();
@@ -1769,9 +1899,11 @@ $('btnDesk').onclick = async () => { await fontsReady; initAudio(); startSession
   anchorAll();
   prewarmTargets();
   $('btnDesk').disabled = false;
+  $('btnBoothDesk').disabled = false;
   let ok = false;
   try { ok = !!navigator.xr && await navigator.xr.isSessionSupported('immersive-vr'); } catch { ok = false; }
   $('btnVR').disabled = !ok;
+  $('btnBoothVR').disabled = !ok;
   $('status').textContent = ok
     ? 'VR 준비됨. 헤드셋을 쓰고 VR로 시작을 누르세요.'
     : (window.isSecureContext ? '이 브라우저에서는 VR을 쓸 수 없습니다. Quest 브라우저에서 여세요.' : 'VR은 HTTPS 주소에서만 됩니다.');
@@ -1808,6 +1940,18 @@ if (location.search.includes('debug')) {
     },
     hudWorld: () =>hud.mesh.getWorldPosition(new THREE.Vector3()).toArray().map((v) => +v.toFixed(3)),
     hudVisible: () => hud.group.visible,
+    // 부스 체험 모드: 거리 바꾸기, 설명판 상태와 위치
+    booth: (step, to) => boothSwitch(step, to),
+    concept: () => ({ visible: concept.group.visible, spec: conceptSpec(),
+      pos: concept.mesh.getWorldPosition(new THREE.Vector3()).toArray().map((v) => +v.toFixed(2)) }),
+    saved: () => listSaved().length,
+    // 설명판 그림을 화면 위에 크게 띄워 본다 (브라우저 확인용)
+    conceptView(on = true) {
+      const cv = concept.tex.image;
+      if (!on) { cv.remove(); return; }
+      Object.assign(cv.style, { position: 'fixed', left: '0', top: '0', width: '100vw', height: 'auto', zIndex: 50, background: '#222' });
+      document.body.appendChild(cv);
+    },
     anchor: () => ({ pos: anchor.pos.toArray(), yaw: anchor.yaw / DEG }),
     pickWeapon: (i) => chooseWeapon(armory.items[i]),
     owl: () => ({ shown: owl.shown, vis: owl.group.visible, bubble: owl.bubble.mesh.visible, talkLeft: owl.talkUntil - performance.now() }),

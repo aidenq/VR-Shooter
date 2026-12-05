@@ -228,6 +228,84 @@ export function drawQuest(c, W, H, st) {
 }
 
 // ============================================================
+// 부스 체험용 설명판: 지금 HUD 거리, 위에서 본 두 눈·HUD·표적, 조건별 거리 단서와 내 왕복 시간.
+// s = { cur, conds: [{ k, label, d }], focal, target, rows: [{ title, cap, vals: { A, B, C }, w: { A, B, C } (0–1) }], hint }
+// ============================================================
+export function drawConcept(c, W, H, s) {
+  const KS = ['A', 'B', 'C'];
+  const cur = s.conds.find((x) => x.k === s.cur);
+  c.clearRect(0, 0, W, H);
+  drawFrame(c, W, H, 36);
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  c.font = `700 28px ${FONT}`; c.fillStyle = '#e6c36a';
+  c.fillText('지금 퀘스트 창(HUD) 거리', W / 2, 62);
+  goldText(c, `${cur.k} ${cur.label} · ${cur.d} m`, W / 2, 114, 60);
+
+  // 위에서 본 그림: 왼쪽에 두 눈, 오른쪽으로 거리(로그 눈금). 눈 사이는 보이게 넓혀 그렸다.
+  const top = 158, bot = 392, cy = 262;
+  c.save(); rr(c, 44, top, W - 88, bot - top, 18); c.fillStyle = 'rgba(0,0,0,0.3)'; c.fill(); c.restore();
+  const xa = 190, xb = W - 96, lo = Math.log(0.5), hi = Math.log(8);
+  const X = (d) => xa + (Math.log(Math.max(0.5, Math.min(8, d))) - lo) / (hi - lo) * (xb - xa);
+  c.fillStyle = 'rgba(230,195,106,0.35)'; c.fillRect(xa - 20, bot - 37, xb - xa + 40, 2);
+  c.font = `500 22px ${FONT}`;
+  for (const d of [0.5, 1, 2, 4, 8]) {
+    c.fillStyle = 'rgba(230,195,106,0.5)'; c.fillRect(X(d) - 1, bot - 44, 2, 14);
+    c.fillStyle = 'rgba(241,230,204,0.6)'; c.fillText(`${d} m`, X(d), bot - 16);
+  }
+  const ex = 104, ey = [cy - 24, cy + 24];
+  const xH = X(cur.d), xT = X(s.target), xF = X(s.focal);
+  // 초점 거리: 렌즈 때문에 눈의 초점(조절)은 늘 이 거리에 맞는다
+  c.save(); c.setLineDash([10, 9]); c.strokeStyle = 'rgba(110,210,255,0.85)'; c.lineWidth = 3;
+  c.beginPath(); c.moveTo(xF, top + 42); c.lineTo(xF, bot - 52); c.stroke(); c.restore();
+  c.font = `700 24px ${FONT}`; c.fillStyle = '#7fd8ff'; c.fillText(`초점 ${s.focal} m`, xF, top + 22);
+  drawIcon(c, 'target', xT, cy, 50);
+  c.font = `700 24px ${FONT}`; c.fillStyle = '#f4e8cc'; c.fillText(`표적 ${s.target} m`, xT, top + 22);
+  // 시선: 표적으로(흰 점선), HUD로(금색). 두 시선이 만나는 곳까지 눈을 모은다(수렴).
+  c.save(); c.setLineDash([6, 8]); c.strokeStyle = 'rgba(255,255,255,0.5)'; c.lineWidth = 2;
+  for (const y of ey) { c.beginPath(); c.moveTo(ex, y); c.lineTo(xT, cy); c.stroke(); }
+  c.restore();
+  c.strokeStyle = '#f2c95e'; c.lineWidth = 3.5;
+  for (const y of ey) { c.beginPath(); c.moveTo(ex, y); c.lineTo(xH, cy); c.stroke(); }
+  c.fillStyle = '#f2c95e'; rr(c, xH - 5, cy - 40, 10, 80, 4); c.fill();
+  c.font = `700 24px ${FONT}`; c.fillText(`HUD ${cur.d} m`, xH, cy + 62);
+  for (const y of ey) {
+    c.beginPath(); c.arc(ex, y, 13, 0, Math.PI * 2); c.fillStyle = '#f4ead8'; c.fill();
+    c.beginPath(); c.arc(ex + 5, y, 6, 0, Math.PI * 2); c.fillStyle = '#2a1a10'; c.fill();
+  }
+  c.font = `500 22px ${FONT}`; c.fillStyle = 'rgba(241,230,204,0.6)'; c.fillText('두 눈', ex, cy + 62);
+
+  // 조건별 표: 지금 조건 열을 강조한다
+  const cols = { A: 540, B: 706, C: 872 }, cw = 156, g0 = 410, rh = 78;
+  const gb = g0 + 48 + s.rows.length * rh;
+  c.save(); rr(c, cols[s.cur] - cw / 2, g0, cw, gb - g0, 16);
+  c.fillStyle = 'rgba(230,195,106,0.14)'; c.fill(); c.lineWidth = 2.5; c.strokeStyle = 'rgba(242,201,94,0.85)'; c.stroke(); c.restore();
+  c.font = `700 26px ${FONT}`;
+  for (const k of KS) {
+    const cd = s.conds.find((x) => x.k === k);
+    c.fillStyle = k === s.cur ? '#ffd27a' : 'rgba(241,230,204,0.7)';
+    c.fillText(`${k} · ${cd.d} m`, cols[k], g0 + 26);
+  }
+  s.rows.forEach((r, i) => {
+    const y = g0 + 48 + i * rh + rh / 2;
+    c.textAlign = 'left';
+    c.font = `700 28px ${FONT}`; c.fillStyle = '#f4e8cc'; c.fillText(r.title, 68, y - 13);
+    c.font = `500 22px ${FONT}`; c.fillStyle = 'rgba(241,230,204,0.6)'; c.fillText(r.cap, 68, y + 19);
+    c.textAlign = 'center';
+    for (const k of KS) {
+      const on = k === s.cur;
+      c.font = `700 30px ${FONT}`; c.fillStyle = on ? '#fffaf0' : 'rgba(241,230,204,0.62)';
+      c.fillText(r.vals[k], cols[k], y - 9);
+      c.fillStyle = 'rgba(255,255,255,0.1)'; rr(c, cols[k] - 60, y + 17, 120, 10, 5); c.fill();
+      const bw = 120 * Math.max(0, Math.min(1, r.w[k] || 0));
+      if (bw > 1) { c.fillStyle = on ? '#f2c95e' : 'rgba(200,180,140,0.55)'; rr(c, cols[k] - 60, y + 17, bw, 10, 5); c.fill(); }
+    }
+    if (i < s.rows.length - 1) { c.fillStyle = 'rgba(230,195,106,0.18)'; c.fillRect(60, y + rh / 2, W - 120, 1); }
+  });
+  c.textAlign = 'center'; c.font = `500 22px ${FONT}`; c.fillStyle = 'rgba(241,230,204,0.62)';
+  c.fillText(s.hint, W / 2, H - 46);
+}
+
+// ============================================================
 // 패널 (안내, 무기 선택, 설문)
 // ============================================================
 export function drawButton(c, r, b, hover) {
