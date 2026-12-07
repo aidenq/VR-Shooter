@@ -212,7 +212,17 @@ export function drawQuest(c, W, H, st) {
   const cw = c.measureText(cb).width;
   c.textAlign = 'right'; c.fillStyle = st.combo >= 3 ? '#ffd27a' : '#f4e8cc'; c.fillText(cb, W - 60, y);
   drawIcon(c, 'flame', W - 60 - cw - 28, y, 42, { hot: st.combo >= 3 });
-  if (st.cmd) {
+  if (st.picImg) {
+    // 그림 지령: 정답 표적의 그림. 크기 st.picPx는 시각각으로 정한 값 (기본 2.5° = 128 px). 뒤에 어두운 둥근 받침.
+    const px = Math.min(st.picPx || 128, 220), cx = W / 2, cy = 240;
+    c.save();
+    c.globalAlpha = st.cmdDim ? 0.4 : 1;
+    c.beginPath(); c.arc(cx, cy, px * 0.62, 0, Math.PI * 2);
+    c.fillStyle = 'rgba(0,0,0,0.3)'; c.fill();
+    c.lineWidth = 3; c.strokeStyle = 'rgba(230,195,106,0.55)'; c.stroke();
+    c.drawImage(st.picImg, cx - px / 2, cy - px / 2, px, px);
+    c.restore();
+  } else if (st.cmd) {
     // 지령: 한 줄(짧은 형식) 또는 두 줄 문장. 글자 크기 st.cmdPx는 시각각으로 정한 값 (예전 짧은 지령은 150 px ≈ 2.9°).
     // 두 줄 문장은 핵심 단어를 강조하지 않고 모두 같은 색·굵기로 쓴다. 넓거나 아래 안내 줄과 겹치면(설정에서 키운 경우만) 줄인다.
     const lines = Array.isArray(st.cmd) ? st.cmd : [st.cmd];

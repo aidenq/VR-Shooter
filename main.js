@@ -15,7 +15,7 @@ const OWL = '부엉 교관';
 const VOICES = {
   toTraining: { file: 'audio/to_training.mp3', speaker: '안내', text: '훈련장으로 이동합니다.' },
   owlHello: { file: 'audio/owl_hello.mp3', speaker: OWL, text: '어서 와, 총잡이! 나는 이 훈련장의 교관 부엉이야.' },
-  owlHowTo: { file: 'audio/owl_howto.mp3', speaker: OWL, text: '퀘스트 창의 목표를 읽고, 그 적만 정확히 쏘면 돼!' },
+  owlHowTo: { file: 'audio/owl_howto.mp3', speaker: OWL, text: '퀘스트 창의 목표를 보고, 그 적만 정확히 쏘면 돼!' },
   owlStart: { file: 'audio/owl_start.mp3', speaker: OWL, text: '훈련 시작! 몰려오는 웨이브를 하나씩 깨 보자!' },
   owlStartAgain: { file: 'audio/owl_start_again.mp3', speaker: OWL, text: '다시 왔구나, 총잡이! 이번 훈련도 힘내자!' },
   owlPracticeClear: { file: 'audio/owl_practice_clear.mp3', speaker: OWL, text: '좋아, 기본은 익혔군! 이제 진짜 훈련이다.' },
@@ -82,14 +82,15 @@ for (const el of [0, 12]) for (const az of [-30, -15, 0, 15, 30]) SLOTS.push({ a
 // 설정
 // ============================================================
 // 한 번 플레이(세션) = 조건 하나. 세션은 웨이브(목표 stageKills개) sessionWaves개를 하면 끝난다 (12/7부터, 예전에는 시간으로 끝냄).
-// 웨이브마다 지령 규칙 네 가지가 같은 수로 섞여 나오므로, 웨이브 수를 고정해야 모든 조건에서 규칙별 시행 수가 같다.
+// 지령은 기본으로 정답 표적의 그림(cmdStyle 'picture', 12/7 저녁). 문장 지령('sentence')은 웨이브마다 규칙 네 가지가
+// 같은 수로 섞여 나오므로, 웨이브 수를 고정해야 모든 조건에서 규칙별 시행 수가 같다.
 // 참가자는 세 조건을 세 세션으로 나눠 order 순서대로 한다.
 const DEFAULTS = {
   pid: 'P1', order: 'ABC', cond: 'auto',
   near: 0.7, focal: 1.4, target: 6,
   sessionWaves: 4, stageKills: 12, practice: true, practiceKills: 8, monsterKills: 3,
   hudAngle: 20, hudDown: 10, nTargets: 4, targetAngle: 5, itiMin: 500, itiMax: 1200, keepCmd: true, hideHud: true, music: true,
-  cmdStyle: 'sentence', cmdSize: 1.4,
+  cmdStyle: 'picture', picSize: 2.5, cmdSize: 1.4,
 };
 // 다음 지령까지의 간격(ms)은 itiMin~itiMax에서 시행마다 무작위로 고른다 (참가자가 지령 시각을 예상하지 못하게).
 // itiMin은 명중 효과(0.38초)가 다음 지령 전에 끝나도록 400 ms보다 짧게 두지 않는다.
@@ -100,17 +101,18 @@ const FIELDS = [
   ['sessionWaves', 'num'], ['stageKills', 'num'], ['practice', 'check'], ['practiceKills', 'num'], ['monsterKills', 'num'],
   ['hudAngle', 'num'], ['hudDown', 'num'], ['nTargets', 'num'], ['targetAngle', 'num'],
   ['itiMin', 'num'], ['itiMax', 'num'], ['keepCmd', 'check'], ['hideHud', 'check'], ['music', 'check'],
-  ['cmdStyle', 'text'], ['cmdSize', 'num'],
+  ['cmdStyle', 'text'], ['picSize', 'num'], ['cmdSize', 'num'],
 ];
 function lsGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
 function lsSet(k, v) { try { localStorage.setItem(k, v); } catch { /* 저장 불가 */ } }
 // 설정 판 번호. 기기에 저장된 설정이 이보다 옛것이면, 기본값이 바뀐 항목은 새 기본값을 쓴다
-// (2: 12/7 지령 규칙 네 가지, 기초 훈련 6 → 8개, 세션 = 웨이브 4개).
-const SETTINGS_VER = 2;
+// (2: 12/7 지령 규칙 네 가지, 기초 훈련 6 → 8개, 세션 = 웨이브 4개 / 3: 12/7 저녁 그림 지령이 기본).
+const SETTINGS_VER = 3;
 function loadSettings() {
   try {
     const saved = JSON.parse(lsGet('hudexp.settings') || '{}');
     if ((saved.ver || 1) < 2) { delete saved.practiceKills; delete saved.sessionMin; }
+    if ((saved.ver || 1) < 3) delete saved.cmdStyle;
     return { ...DEFAULTS, ...saved, ver: SETTINGS_VER };
   } catch { return { ...DEFAULTS, ver: SETTINGS_VER }; }
 }
@@ -137,7 +139,8 @@ function readForm() {
   s.monsterKills = Math.max(0, Math.round(s.monsterKills));
   s.itiMin = Math.max(ITI_FLOOR, Math.round(s.itiMin));
   s.itiMax = Math.max(s.itiMin, Math.round(s.itiMax));
-  if (s.cmdStyle !== 'short') s.cmdStyle = 'sentence';
+  if (!['picture', 'sentence', 'short'].includes(s.cmdStyle)) s.cmdStyle = 'picture';
+  s.picSize = Math.max(0.8, Math.min(4, s.picSize));
   s.cmdSize = Math.max(0.6, Math.min(3, s.cmdSize));
   if (!s.pid) s.pid = 'P';
   return s;
@@ -523,13 +526,74 @@ function genTrial(rule, kind, n) {
     slots = [win, win === a ? b : a, ...slots.filter((x) => x !== a && x !== b)];
   }
   const specs = items.map((it, i) => ({ ...it, az: slots[i].az, el: slots[i].el }));
-  if (S.cmdStyle === 'short') return { specs, key, lines: null, tpl: '', detail };
+  if (S.cmdStyle !== 'sentence') return { specs, key, lines: null, tpl: '', detail };
   const list = TPL[tplKey][kind];
   const vi = ri(list.length);
   return { specs, key, lines: list[vi].map((l) => fillTpl(l, v)), tpl: `${tplKey}-${'ab'[vi]}`, detail };
 }
 // 지령 글자 크기(px): HUD 캔버스 가로 1024 px = hudAngle°. 시각각으로 정하므로 HUD 거리와 상관없이 같은 크기로 보인다.
 const cmdPx = () => Math.round(S.cmdSize * 1024 / S.hudAngle);
+const picPx = () => Math.round(S.picSize * 1024 / S.hudAngle);
+
+// ============================================================
+// 그림 지령 (12/7 저녁, 기본): HUD에 정답 표적의 그림이 뜬다. 표적은 정답 + 색만 같은 것 + 모양(종류)만 같은 것 + 무작위.
+// 그림은 시작할 때 실제 표적 모델 32개(과녁·몬스터 × 모양 4 × 색 4)를 정면에서 찍어 둔다. 크기는 picSize°(기본 2.5°).
+// ============================================================
+const ICON_PX = 256;
+const icons = new Map(); // `${kind}${s}${c}` → 캔버스
+function buildIcons() {
+  const N = ICON_PX * 2; // 두 배로 찍어 줄이면서 가장자리를 부드럽게
+  const rt = new THREE.WebGLRenderTarget(N, N);
+  const sc = new THREE.Scene();
+  sc.add(new THREE.HemisphereLight(0xcfc4ff, 0x3a4a2a, 1.4));
+  const key = new THREE.DirectionalLight(0xfff1dc, 1.6); key.position.set(0.6, 1.5, 4);
+  const sun = new THREE.DirectionalLight(0xffc896, 1.0); sun.position.set(-3, 4, 2);
+  sc.add(key, sun);
+  const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 20);
+  cam.position.set(0, 0, 8);
+  // 렌더 타깃에는 선형 색이 담기므로 화면(sRGB)과 같은 색이 되게 바꾼다
+  const lut = new Uint8Array(256).map((_, i) => { const v = i / 255; return Math.round(255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055)); });
+  const buf = new Uint8Array(N * N * 4);
+  const big = document.createElement('canvas'); big.width = big.height = N;
+  const bctx = big.getContext('2d');
+  const img = bctx.createImageData(N, N);
+  const prevClear = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha();
+  renderer.setClearColor(0x000000, 0);
+  try {
+    for (const kind of ['symbol', 'monster']) for (let s = 0; s < 4; s++) for (let c = 0; c < 4; c++) {
+      const root = pooledModel(kind, s, c).root;
+      const half = kind === 'monster' ? 1.55 : 1.08;
+      Object.assign(cam, { left: -half, right: half, top: half, bottom: -half });
+      cam.updateProjectionMatrix();
+      sc.add(root);
+      renderer.setRenderTarget(rt);
+      renderer.clear();
+      renderer.render(sc, cam);
+      renderer.readRenderTargetPixels(rt, 0, 0, N, N, buf);
+      sc.remove(root);
+      for (let y = 0; y < N; y++) { // WebGL은 아래 줄부터 읽힌다
+        const src = (N - 1 - y) * N * 4, dst = y * N * 4;
+        for (let x = 0; x < N * 4; x += 4) {
+          img.data[dst + x] = lut[buf[src + x]];
+          img.data[dst + x + 1] = lut[buf[src + x + 1]];
+          img.data[dst + x + 2] = lut[buf[src + x + 2]];
+          img.data[dst + x + 3] = buf[src + x + 3];
+        }
+      }
+      bctx.putImageData(img, 0, 0);
+      const cv = document.createElement('canvas'); cv.width = cv.height = ICON_PX;
+      cv.getContext('2d').drawImage(big, 0, 0, ICON_PX, ICON_PX);
+      icons.set(`${kind}${s}${c}`, cv);
+    }
+  } catch (e) {
+    console.warn('표적 그림을 만들지 못해 글자 지령을 씁니다:', e);
+    icons.clear();
+  } finally {
+    renderer.setRenderTarget(null);
+    renderer.setClearColor(prevClear, prevAlpha);
+    rt.dispose();
+  }
+}
 
 // ============================================================
 // HUD (퀘스트 창): 공간 정면에 고정 (머리를 따라다니지 않음).
@@ -1343,7 +1407,7 @@ function showIntro() {
       kicker: 'HUD 거리 체험',
       title: '부스 체험',
       lines: [
-        `목표를 읽고 ${confirmKey()}, 나타난 적 중 목표를 ${shootKey()}!`,
+        `${S.cmdStyle === 'picture' ? '그림을 보고' : '목표를 읽고'} ${confirmKey()}, 나타난 적 중 목표를 ${shootKey()}!`,
         `${stick}로 퀘스트 창 거리를 바꿔 보세요 (A 가까이 → C 표적과 같은 거리).`,
         '표적을 볼 때 퀘스트 창이 두 겹으로 보이나요? 오른쪽 설명판도 보세요.',
         `끝내기·다음 사람: ${pauseKey()}`,
@@ -1354,7 +1418,15 @@ function showIntro() {
   }
   if (r.practice) say('owlHello', 'owlHowTo');
   else say(game.sessionNo > 1 ? 'owlStartAgain' : 'owlStart');
-  const lines = r.practice
+  const pic = S.cmdStyle === 'picture';
+  const lines = r.practice && pic
+    ? [
+      `HUD의 그림을 보고 ${confirmKey()}, 나타난 적 중 같은 것을 ${shootKey()}!`,
+      '색과 모양이 모두 같아야 정답이다.',
+      `목표 ${r.goal}개를 맞히면 끝. 마지막엔 몬스터도 나온다.`,
+      `일시정지: ${pauseKey()}`,
+    ]
+    : r.practice
     ? [
       `지령을 끝까지 읽고 ${confirmKey()}, 나타난 적 중 목표를 ${shootKey()}!`,
       S.cmdStyle === 'short' ? '지령은 색과 모양 두 단어.' : '규칙 네 가지: 색과 모양 · 하나만 · 자리 · 함정',
@@ -1363,7 +1435,7 @@ function showIntro() {
     ]
     : [
       `웨이브 ${S.sessionWaves}개 · 웨이브마다 목표 ${r.goal}개 (마지막 ${r.monsters}개는 몬스터)`,
-      S.cmdStyle === 'short' ? '지령을 읽고 목표만 쏘세요.' : '네 가지 규칙이 섞여 나온다. 지령을 끝까지 읽을 것!',
+      pic ? 'HUD 그림과 색·모양이 같은 적만 쏘세요.' : S.cmdStyle === 'short' ? '지령을 읽고 목표만 쏘세요.' : '네 가지 규칙이 섞여 나온다. 지령을 끝까지 읽을 것!',
       '연속으로 맞히면 콤보 경험치!',
       '정면을 보고, 준비되면 시작을 누르세요.',
     ];
@@ -1408,13 +1480,15 @@ function newTrial(now) {
   const R = game.R;
   const kind = R.waveHits >= R.goal - R.monsters ? 'monster' : 'symbol';
   // 규칙은 웨이브의 순서표(R.deck)에서 이 웨이브의 몇 번째 명중인지로 고른다. 일시정지로 끊긴 시행은 같은 규칙으로 다시 한다.
-  const rule = S.cmdStyle === 'short' ? 'both' : (R.deck && R.deck[R.waveHits]) || 'both';
+  const rule = S.cmdStyle === 'sentence' ? (R.deck && R.deck[R.waveHits]) || 'both' : 'both';
   let t;
   do { t = genTrial(rule, kind, S.nTargets); } while (t.key === game.lastCmd);
   game.lastCmd = t.key;
+  const picKey = `${kind}${t.specs[0].s}${t.specs[0].c}`;
   R.n++;
   game.fb = null; // 앞 시행의 "명중!" 같은 표시가 새 지령의 안내를 덮지 않게
   game.T = { n: R.n, kind, rule, detail: t.detail, specs: t.specs, cmd: t.key, lines: t.lines, tpl: t.tpl, state: 'read', cond: R.cond,
+    pic: S.cmdStyle === 'picture' && icons.has(picKey) ? picKey : null,
     tCmd: now, tConfirm: 0, tHit: 0, wrong: 0, trap: 0, miss: 0, early: 0, iti: game.nextIti };
 }
 
@@ -1778,8 +1852,8 @@ function logTrial(T, completed, paused = false) {
     combo_after: R.combo, score_after: R.score, completed: completed ? 1 : 0,
     paused: paused ? 1 : 0,
     // 12/7 추가: 규칙(rule, rule_detail, trap_hits는 위), 지령 형식(sentence/short), 문장 틀, HUD에 보인 글, 글자 크기(시각각 °)
-    cmd_style: T.lines ? 'sentence' : 'short', cmd_tpl: T.tpl || '',
-    cmd_text: T.lines ? T.lines.join(' / ') : T.cmd, cmd_size_deg: S.cmdSize,
+    cmd_style: T.pic ? 'picture' : T.lines ? 'sentence' : 'short', cmd_tpl: T.tpl || '',
+    cmd_text: T.lines ? T.lines.join(' / ') : T.cmd, cmd_size_deg: T.pic ? S.picSize : S.cmdSize,
   });
   saveSession();
 }
@@ -1790,7 +1864,7 @@ function logRound(R) {
     session_waves: R.practice ? 1 : S.sessionWaves, waves: R.wave, goal_per_wave: R.goal, monsters_per_wave: R.monsters, wall_sec: R.wallSec,
     hits: R.hits, wrong_hits: R.wrongs, misses: R.misses,
     score: R.score, max_combo: R.maxCombo, stars: R.stars, eye_fatigue: R.eye, dizziness: R.dizzy,
-    pref_comfort: '', pref_play: '', cmd_style: S.cmdStyle, cmd_size_deg: S.cmdSize,
+    pref_comfort: '', pref_play: '', cmd_style: S.cmdStyle, cmd_size_deg: S.cmdStyle === 'picture' ? S.picSize : S.cmdSize,
   });
   saveSession();
 }
@@ -1912,11 +1986,15 @@ function hudState(now) {
         : R.finalWave ? '마지막 웨이브' : `웨이브 ${R.wave} / ${R.waves}` };
   const fb = game.fb && now < game.fb.until ? game.fb : null;
   if (T) {
-    const cmd = T.lines || T.cmd;
-    st.cmdPx = cmdPx();
-    if (T.state === 'read') { st.cmd = cmd; st.prompt = game.mode === 'vr' ? 'A/X 버튼으로 확인' : 'Space로 확인'; }
+    // 그림 지령이면 그림(st.pic은 다시 그릴지 비교하는 이름, st.picImg는 캔버스), 아니면 글자
+    const show = (dim) => {
+      if (T.pic) { st.pic = T.pic; st.picImg = icons.get(T.pic); st.picPx = picPx(); }
+      else { st.cmd = T.lines || T.cmd; st.cmdPx = cmdPx(); }
+      if (dim) st.cmdDim = true;
+    };
+    if (T.state === 'read') { show(false); st.prompt = game.mode === 'vr' ? 'A/X 버튼으로 확인' : 'Space로 확인'; }
     else {
-      if (S.keepCmd) { st.cmd = cmd; st.cmdDim = true; }
+      if (S.keepCmd) show(true);
       st.prompt = game.mode === 'vr' ? '방아쇠로 쏘세요' : '클릭으로 쏘세요';
       st.promptColor = '#f7dfa6';
     }
@@ -2030,6 +2108,7 @@ $('btnBoothDesk').onclick = async () => { await fontsReady; initAudio(); startSe
   renderHistory();
   anchorAll();
   prewarmTargets();
+  buildIcons();
   $('btnDesk').disabled = false;
   $('btnBoothDesk').disabled = false;
   let ok = false;
@@ -2073,7 +2152,17 @@ if (location.search.includes('debug')) {
     hudWorld: () =>hud.mesh.getWorldPosition(new THREE.Vector3()).toArray().map((v) => +v.toFixed(3)),
     hudVisible: () => hud.group.visible,
     // 지금 지령 (핵심 말, HUD 두 줄, 문장 틀)과 HUD 캔버스를 화면에 크게 띄우기
-    cmd: () => game.T && { key: game.T.cmd, rule: game.T.rule, detail: game.T.detail, lines: game.T.lines, tpl: game.T.tpl, px: cmdPx() },
+    cmd: () => game.T && { key: game.T.cmd, rule: game.T.rule, detail: game.T.detail, lines: game.T.lines, tpl: game.T.tpl, pic: game.T.pic, px: game.T.pic ? picPx() : cmdPx() },
+    icons: () => [...icons.keys()],
+    // 표적 그림 32개를 화면에 늘어놓아 본다 (확인용)
+    iconSheet(on = true) {
+      document.getElementById('iconSheet')?.remove();
+      if (!on) return;
+      const d = document.createElement('div'); d.id = 'iconSheet';
+      Object.assign(d.style, { position: 'fixed', inset: '0', zIndex: 60, background: '#2a2f38', display: 'grid', gridTemplateColumns: 'repeat(8, 1fr)', gap: '4px', padding: '8px' });
+      for (const cv of icons.values()) { const c2 = document.createElement('canvas'); c2.width = c2.height = ICON_PX; c2.getContext('2d').drawImage(cv, 0, 0); c2.style.width = '100%'; d.appendChild(c2); }
+      document.body.appendChild(d);
+    },
     // 규칙 검사용: 시행 하나를 만들어 보기 (표적·지령), 웨이브 규칙 순서표
     gen: (rule, kind = 'symbol', n = S.nTargets) => genTrial(rule, kind, n),
     deck: (n = S.stageKills, practice = false) => makeDeck(n, practice),
