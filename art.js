@@ -875,14 +875,14 @@ export function makeMonster(kind, hex) {
   fit.add(model);
   const root = new THREE.Group();
   root.add(fit);
-  let mixer = null;
+  let mixer = null, action = null;
   if (clip) {
     mixer = new THREE.AnimationMixer(model);
-    const act = mixer.clipAction(clip);
-    act.play(); act.time = Math.random() * clip.duration; // 몬스터마다 동작이 엇갈리게
+    action = mixer.clipAction(clip);
+    action.play(); action.time = Math.random() * clip.duration; // 몬스터마다 동작이 엇갈리게
     mixer.update(0);
   }
-  return { root, body: null, mixer };
+  return { root, body: null, mixer, action };
 }
 
 // 예전 코드 몬스터 (모델을 못 불러왔을 때). body만 둥실거린다.

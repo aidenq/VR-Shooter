@@ -84,7 +84,7 @@ python -m http.server 8765
 - `click(i)`: 안내판 i번째 버튼, `pickWeapon(3)`: 총 고르기, `hitCorrect()`: 정답 바로 맞히기.
 - `look(yaw, pitch)`, `fireAt(yaw, pitch)`(그 방향을 보고 진짜 탄환 발사), `worldAt(yaw, pitch)`(탄환이 닿을 것). **pitch는 양수가 아래쪽.** 예: 오른쪽 통 `fireAt(80, 9)`, 왼쪽 깃발 `fireAt(-58, -7)`.
 - `showcase()`, `owl()`, `panelTitle()`, `hudWorld()`, `hudVisible()`, `anchor()`, `load()`(그리기 호출·삼각형 수), `game`, `log()`.
-- 지령: `cmd()`(지금 지령의 요약·규칙·두 줄·문장 틀·그림 이름·크기 px), `icons()`(만든 그림 목록), `iconSheet(true/false)`(그림 32개를 화면에 늘어놓기), `hudView(true/false)`(HUD 그림을 화면에 크게), `gen(rule, kind)`(시행 하나를 만들어 보기, 규칙 검사용), `deck(n, practice)`(웨이브 규칙 순서표), `names`(색·모양·몬스터 이름).
+- 지령: `cmd()`(지금 지령의 요약·규칙·두 줄·문장 틀·그림 이름·크기 px), `icons()`(만든 그림 목록), `iconSheet(true/false)`(그림 32개를 화면에 늘어놓기), `poseSheet(s)`(몬스터 s번을 동작의 0–0.9 지점에서 찍어 보기, `ICON_POSE` 고르기용), `hudView(true/false)`(HUD 그림을 화면에 크게), `gen(rule, kind)`(시행 하나를 만들어 보기, 규칙 검사용), `deck(n, practice)`(웨이브 규칙 순서표), `names`(색·모양·몬스터 이름).
 - 부스 체험 모드: `booth(step, to)`(거리 바꾸기, 예: `booth(1)`, `booth(0, 'C')`), `concept()`(설명판 보임·내용·위치), `conceptView(true/false)`(설명판 그림을 화면에 크게 띄움), `saved()`(이 기기에 저장된 세션 수, 체험 뒤에도 그대로여야 함).
 - 브라우저가 고친 js를 캐시에서 옛것으로 불러올 수 있다. 페이지에서 고친 파일마다 `fetch('main.js', { cache: 'reload' })` 한 뒤 새로 고치거나, `127.0.0.1:8765`처럼 다른 주소로 연다.
 - 테스트 참가자 이름(예: `ZZTEST`)으로 하고, 끝나면 `localStorage`의 그 기록(`hudexp.s.*`)과 `hudexp.settings`를 지운다.
@@ -94,7 +94,7 @@ python -m http.server 8765
 규칙 네 가지를 섞은 문장 지령은 해 보니 너무 어려워서, 기본 지령을 **정답 표적의 그림**으로 바꿨다.
 
 - `cmdStyle: 'picture'`(기본). HUD 가운데에 정답 표적의 그림(어두운 둥근 받침 위)이 뜨고, 표적은 정답 + 색만 같은 것 + 모양(종류)만 같은 것 + 무작위 (규칙 `both`와 같은 짜임).
-- 그림은 시작할 때 실제 표적 모델 32개를 정면에서 직교 카메라로 찍어 만든다 (`buildIcons`, 512 px로 찍어 256 px로 줄임, 선형 → sRGB 변환). 몬스터는 대기 동작의 한 자세.
+- 그림은 시작할 때 실제 표적 모델 32개를 정면에서 직교 카메라로 찍어 만든다 (`buildIcons`, 512 px로 찍어 256 px로 줄임, 선형 → sRGB 변환). 몬스터는 동작 중 정한 순간의 자세로 찍는다 (`ICON_POSE`, 동작 길이에 대한 비율). 박쥐 날개 몬스터(`demon`)는 날개를 접은 순간에 찍히면 알아보기 어려워서 날개를 옆으로 편 순간(0)으로 했다.
 - 크기 `picSize`(기본 2.5°, 메뉴 고급 설정 "그림 지령 크기"). 확인 뒤 HUD를 숨기지 않을 때(부스 체험)는 흐린 그림이 남는다.
 - 설정 판 `ver: 3`: 예전에 저장된 `cmdStyle`은 버리고 그림 지령으로 시작한다. 문장 지령(`sentence`)과 예전 짧은 지령(`short`)은 메뉴에서 고를 수 있다.
 - **주의:** 그림(특히 색)은 표적을 본 채 흘겨봐도 알아보기 쉽다. 그러면 HUD로 눈을 옮기지 않아 조건 차이가 작아질 수 있다. Quest에서 흘겨보기로 알아볼 수 있는지 확인하고, 그렇다면 `picSize`를 줄여 본다.

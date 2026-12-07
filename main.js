@@ -541,7 +541,11 @@ const picPx = () => Math.round(S.picSize * 1024 / S.hudAngle);
 // ============================================================
 const ICON_PX = 256;
 const icons = new Map(); // `${kind}${s}${c}` → 캔버스
-function buildIcons() {
+// 몬스터는 움직이는 모델이라 찍는 순간의 자세를 정해 둔다 (동작 길이에 대한 비율).
+// 악마(박쥐 날개)는 날개를 접은 순간에 찍히면 알아보기 어려워서 날개를 편 순간으로.
+const ICON_POSE = { slime: 0, demon: 0, mushroom: 0, ghost: 0 };
+// 표적 모델을 정면에서 직교 카메라로 찍는 도구. snap(root, half)는 ICON_PX 크기 캔버스를 돌려준다.
+function iconCamera() {
   const N = ICON_PX * 2; // 두 배로 찍어 줄이면서 가장자리를 부드럽게
   const rt = new THREE.WebGLRenderTarget(N, N);
   const sc = new THREE.Scene();
@@ -559,18 +563,18 @@ function buildIcons() {
   const img = bctx.createImageData(N, N);
   const prevClear = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha();
   renderer.setClearColor(0x000000, 0);
-  try {
-    for (const kind of ['symbol', 'monster']) for (let s = 0; s < 4; s++) for (let c = 0; c < 4; c++) {
-      const root = pooledModel(kind, s, c).root;
-      const half = kind === 'monster' ? 1.55 : 1.08;
+  return {
+    snap(root, half) {
       Object.assign(cam, { left: -half, right: half, top: half, bottom: -half });
       cam.updateProjectionMatrix();
+      const parent = root.parent;
       sc.add(root);
       renderer.setRenderTarget(rt);
       renderer.clear();
       renderer.render(sc, cam);
       renderer.readRenderTargetPixels(rt, 0, 0, N, N, buf);
       sc.remove(root);
+      if (parent) parent.add(root);
       for (let y = 0; y < N; y++) { // WebGL은 아래 줄부터 읽힌다
         const src = (N - 1 - y) * N * 4, dst = y * N * 4;
         for (let x = 0; x < N * 4; x += 4) {
@@ -583,15 +587,37 @@ function buildIcons() {
       bctx.putImageData(img, 0, 0);
       const cv = document.createElement('canvas'); cv.width = cv.height = ICON_PX;
       cv.getContext('2d').drawImage(big, 0, 0, ICON_PX, ICON_PX);
-      icons.set(`${kind}${s}${c}`, cv);
+      return cv;
+    },
+    done() {
+      renderer.setRenderTarget(null);
+      renderer.setClearColor(prevClear, prevAlpha);
+      rt.dispose();
+    },
+  };
+}
+// 몬스터 모델 m을 동작의 frac 지점 자세로 찍고, 원래 자세로 돌려 둔다
+function snapMonster(camr, m, frac) {
+  const a = m.action;
+  if (!a) return camr.snap(m.root, 1.55);
+  const t0 = a.time;
+  a.time = frac * a.getClip().duration; m.mixer.update(0);
+  const cv = camr.snap(m.root, 1.55);
+  a.time = t0; m.mixer.update(0);
+  return cv;
+}
+function buildIcons() {
+  const camr = iconCamera();
+  try {
+    for (let s = 0; s < 4; s++) for (let c = 0; c < 4; c++) icons.set(`symbol${s}${c}`, camr.snap(pooledModel('symbol', s, c).root, 1.08));
+    for (let s = 0; s < 4; s++) for (let c = 0; c < 4; c++) {
+      icons.set(`monster${s}${c}`, snapMonster(camr, pooledModel('monster', s, c), ICON_POSE[MONSTERS[s].k] || 0));
     }
   } catch (e) {
     console.warn('표적 그림을 만들지 못해 글자 지령을 씁니다:', e);
     icons.clear();
   } finally {
-    renderer.setRenderTarget(null);
-    renderer.setClearColor(prevClear, prevAlpha);
-    rt.dispose();
+    camr.done();
   }
 }
 
@@ -2154,6 +2180,22 @@ if (location.search.includes('debug')) {
     // 지금 지령 (핵심 말, HUD 두 줄, 문장 틀)과 HUD 캔버스를 화면에 크게 띄우기
     cmd: () => game.T && { key: game.T.cmd, rule: game.T.rule, detail: game.T.detail, lines: game.T.lines, tpl: game.T.tpl, pic: game.T.pic, px: game.T.pic ? picPx() : cmdPx() },
     icons: () => [...icons.keys()],
+    // 몬스터 s번(색 0)을 동작의 0, 0.1, …, 0.9 지점에서 찍어 늘어놓는다 (ICON_POSE 고르기용)
+    poseSheet(s = 1, on = true) {
+      document.getElementById('iconSheet')?.remove();
+      if (!on) return;
+      const d = document.createElement('div'); d.id = 'iconSheet';
+      Object.assign(d.style, { position: 'fixed', inset: '0', zIndex: 60, background: '#2a2f38', display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '4px', padding: '8px', color: '#fff', font: '14px sans-serif' });
+      const camr = iconCamera();
+      try {
+        for (let i = 0; i < 10; i++) {
+          const cv = snapMonster(camr, pooledModel('monster', s, 0), i / 10);
+          const w = document.createElement('div'); w.textContent = (i / 10).toFixed(1);
+          cv.style.width = '100%'; w.appendChild(cv); d.appendChild(w);
+        }
+      } finally { camr.done(); }
+      document.body.appendChild(d);
+    },
     // 표적 그림 32개를 화면에 늘어놓아 본다 (확인용)
     iconSheet(on = true) {
       document.getElementById('iconSheet')?.remove();
