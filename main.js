@@ -1075,11 +1075,18 @@ const raycaster = new THREE.Raycaster();
 const _o = new THREE.Vector3(), _d = new THREE.Vector3();
 const MUZZLE = 0.24; // 컨트롤러 원점에서 총구까지
 
-// 레이가 맞힌 것: 패널 우선 (항상 위에 그려지므로), 다음 표적
+// 지령이 떠 있는 동안에만 퀘스트 창(HUD)을 쏠 수 있다. 맞히면 지령 확인 (12/8부터, 예전 A/X 버튼 대신).
+const hudShootable = () => game.phase === 'play' && !!game.T && game.T.state === 'read' && hud.group.visible;
+
+// 레이가 맞힌 것: 패널·퀘스트 창 우선 (항상 위에 그려지므로), 다음 표적
 function castScene(rc) {
   if (panel.mesh.visible) {
     const h = rc.intersectObject(panel.mesh, false)[0];
     if (h) return { kind: 'panel', dist: h.distance, point: h.point, uv: h.uv };
+  }
+  if (hudShootable()) {
+    const h = rc.intersectObject(hud.mesh, false)[0];
+    if (h) return { kind: 'hud', dist: h.distance, point: h.point };
   }
   if (armory.group.visible && !armory.chosen) {
     const w = rc.intersectObjects(armory.hits, false)[0];
@@ -1122,7 +1129,8 @@ function controllerRay(c) {
   return raycaster;
 }
 
-// A/X(4번) = 확인, B/Y(5번) = 일시정지, 부스 체험 모드에서 썸스틱 좌우 = HUD 거리 바꾸기
+// A/X(4번) = 버튼 하나짜리 안내판 누르기 (지령 확인은 퀘스트 창을 쏘는 것으로만), B/Y(5번) = 일시정지,
+// 부스 체험 모드에서 썸스틱 좌우 = HUD 거리 바꾸기
 function pollButtons() {
   for (const c of controllers) {
     const gp = c.userData.src && c.userData.src.gamepad;
@@ -1161,7 +1169,7 @@ function updateRays(now) {
       if (res) {
         ret.position.copy(res.point);
         ret.scale.setScalar(Math.max(0.012, res.dist * 0.03));
-        ret.material.color.set(res.kind === 'target' || res.kind === 'weapon' ? 0xffffff : res.kind === 'prop' ? 0xffc890 : 0xffd98a);
+        ret.material.color.set(res.kind === 'target' || res.kind === 'weapon' || res.kind === 'hud' ? 0xffffff : res.kind === 'prop' ? 0xffc890 : 0xffd98a);
       }
       if (res && res.kind === 'panel') hover = panel.pick(res.uv);
       // 가리키는 버튼·무기가 바뀌면 살짝 진동
@@ -1238,8 +1246,8 @@ function resetDeskCamera() {
   camera.rotation.set(0, 0, 0, 'YXZ');
 }
 
-// 총이 나가는 때: 표적을 찾는 중(확인 → 명중), 그리고 시행 밖(안내판·휴식·웨이브 사이).
-// 지령을 읽는 동안에는 예전처럼 총이 나가지 않고 조기 사격으로만 센다 (읽기 시간 측정을 흐리지 않게).
+// 총은 언제나 나간다: 지령이 떠 있는 동안(퀘스트 창을 쏘면 확인, 다른 곳은 소품 등에 맞고 조기 사격으로 센다),
+// 표적을 찾는 중(확인 → 명중), 그리고 시행 밖(안내판·휴식·웨이브 사이).
 const FREE_FIRE = ['intro', 'clear', 'survey', 'final', 'done'];
 const canFreeFire = () => game.gunEquipped && (FREE_FIRE.includes(game.phase) || (game.phase === 'play' && !game.T));
 
@@ -1252,7 +1260,15 @@ function onShoot(rc, ctrl) {
     return;
   }
   if (game.phase === 'play' && game.T) {
-    const ms = game.T.state === 'aim' ? fireGun(rc, ctrl, res) : 0;
+    const T = game.T;
+    if (T.state === 'read') {
+      // 확인 시각은 방아쇠를 당긴 지금이다. 탄환이 창까지 가는 시간(A 약 0.01초, C 약 0.08초)은 넣지 않는다.
+      fireGun(rc, ctrl, res);
+      if (res && res.kind === 'hud') confirmCmd();
+      else T.early++;
+      return;
+    }
+    const ms = T.state === 'aim' ? fireGun(rc, ctrl, res) : 0;
     shoot(res, ctrl, ms);
     return;
   }
@@ -1271,9 +1287,9 @@ function fireGun(rc, ctrl, res) {
   const from = ctrl ? rc.ray.origin.clone().addScaledVector(dir, MUZZLE)
     : new THREE.Vector3(0.12, -0.14, -0.35).applyMatrix4(camera.matrixWorld); // 브라우저: 화면 오른쪽 아래에서
   const w = shootables.cast(rc, true);
-  const tgt = res && res.kind === 'target' ? res : null;
+  const tgt = res && (res.kind === 'target' || res.kind === 'hud') ? res : null;
   let end = null, onWorld = null;
-  if (tgt && (!w || tgt.dist <= w.dist)) end = tgt.point.clone();
+  if (tgt && (res.kind === 'hud' || !w || tgt.dist <= w.dist)) end = tgt.point.clone(); // 퀘스트 창은 늘 맨 앞
   else if (w) { end = w.point.clone(); onWorld = w; } else end = rc.ray.origin.clone().addScaledVector(dir, 60);
   const ms = from.distanceTo(end) / BULLET_SPEED * 1000;
   addFxObj(makeBullet(from, end, gunTierColor.getHex(), now, BULLET_SPEED));
@@ -1286,9 +1302,9 @@ function fireGun(rc, ctrl, res) {
   }
   return onWorld || tgt ? ms : 0;
 }
+// A/X·Space: 버튼 하나짜리 안내판(시작 등)만 누른다. 지령 확인은 퀘스트 창을 쏴서 한다 (12/8부터).
 function onConfirm() {
-  if (game.phase === 'play') confirmCmd();
-  else if (panel.mesh.visible && panel.spec && panel.spec.buttons && panel.spec.buttons.length === 1) panel.click(0);
+  if (game.phase !== 'play' && panel.mesh.visible && panel.spec && panel.spec.buttons && panel.spec.buttons.length === 1) panel.click(0);
 }
 
 // ============================================================
@@ -1308,8 +1324,9 @@ function stamp() {
   const d = new Date(), p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
-const confirmKey = () => (game.mode === 'vr' ? 'A/X 버튼' : 'Space');
-const shootKey = () => (game.mode === 'vr' ? '방아쇠' : '클릭');
+// 안내판 문구: 지령 확인은 퀘스트 창을 쏘거나(VR) 클릭(브라우저)해서 한다
+const confirmHow = () => (game.mode === 'vr' ? '그 창을 쏘면' : '그 창을 클릭하면');
+const shootIt = () => (game.mode === 'vr' ? '쏴라' : '클릭!');
 const pauseKey = () => (game.mode === 'vr' ? 'B/Y 버튼' : 'Esc');
 const hudDistOf = (cond) => (cond === 'A' ? S.near : cond === 'B' ? S.focal : S.target);
 const stageName = (r) => (r.practice ? '기초 훈련' : `${r.pos}번째 훈련`);
@@ -1433,7 +1450,7 @@ function showIntro() {
       kicker: 'HUD 거리 체험',
       title: '부스 체험',
       lines: [
-        `${S.cmdStyle === 'picture' ? '그림을 보고' : '목표를 읽고'} ${confirmKey()}, 나타난 적 중 목표를 ${shootKey()}!`,
+        `${S.cmdStyle === 'picture' ? '그림을 보고' : '목표를 읽고'} ${confirmHow()} 적이 나타난다. 목표를 ${shootIt()}`,
         `${stick}로 퀘스트 창 거리를 바꿔 보세요 (A 가까이 → C 표적과 같은 거리).`,
         '표적을 볼 때 퀘스트 창이 두 겹으로 보이나요? 오른쪽 설명판도 보세요.',
         `끝내기·다음 사람: ${pauseKey()}`,
@@ -1447,14 +1464,14 @@ function showIntro() {
   const pic = S.cmdStyle === 'picture';
   const lines = r.practice && pic
     ? [
-      `HUD의 그림을 보고 ${confirmKey()}, 나타난 적 중 같은 것을 ${shootKey()}!`,
+      `HUD 그림을 보고 ${confirmHow()} 적이 나타난다. 같은 것을 ${shootIt()}`,
       '색과 모양이 모두 같아야 정답이다.',
       `목표 ${r.goal}개를 맞히면 끝. 마지막엔 몬스터도 나온다.`,
       `일시정지: ${pauseKey()}`,
     ]
     : r.practice
     ? [
-      `지령을 끝까지 읽고 ${confirmKey()}, 나타난 적 중 목표를 ${shootKey()}!`,
+      `지령을 끝까지 읽고 ${confirmHow()} 적이 나타난다. 목표를 ${shootIt()}`,
       S.cmdStyle === 'short' ? '지령은 색과 모양 두 단어.' : '규칙 네 가지: 색과 모양 · 하나만 · 자리 · 함정',
       S.cmdStyle === 'short' ? `목표 ${r.goal}개를 맞히면 끝. 마지막엔 몬스터도 나온다.` : `함정을 쏘면 경험치가 깎인다. 목표 ${r.goal}개를 맞히면 끝.`,
       `일시정지: ${pauseKey()}`,
@@ -1880,6 +1897,8 @@ function logTrial(T, completed, paused = false) {
     // 12/7 추가: 규칙(rule, rule_detail, trap_hits는 위), 지령 형식(sentence/short), 문장 틀, HUD에 보인 글, 글자 크기(시각각 °)
     cmd_style: T.pic ? 'picture' : T.lines ? 'sentence' : 'short', cmd_tpl: T.tpl || '',
     cmd_text: T.lines ? T.lines.join(' / ') : T.cmd, cmd_size_deg: T.pic ? S.picSize : S.cmdSize,
+    // 12/8 추가: 지령 확인 방법. hud_shot = 퀘스트 창을 쏴서 확인 (early_shots는 이때 창 밖을 쏜 수). 예전 기록은 A/X 버튼
+    confirm_by: 'hud_shot',
   });
   saveSession();
 }
@@ -2018,7 +2037,7 @@ function hudState(now) {
       else { st.cmd = T.lines || T.cmd; st.cmdPx = cmdPx(); }
       if (dim) st.cmdDim = true;
     };
-    if (T.state === 'read') { show(false); st.prompt = game.mode === 'vr' ? 'A/X 버튼으로 확인' : 'Space로 확인'; }
+    if (T.state === 'read') { show(false); st.prompt = game.mode === 'vr' ? '이 창을 쏘면 확인' : '이 창을 클릭하면 확인'; }
     else {
       if (S.keepCmd) show(true);
       st.prompt = game.mode === 'vr' ? '방아쇠로 쏘세요' : '클릭으로 쏘세요';
