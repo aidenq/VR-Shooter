@@ -81,13 +81,15 @@ for (const el of [0, 12]) for (const az of [-30, -15, 0, 15, 30]) SLOTS.push({ a
 // ============================================================
 // 설정
 // ============================================================
-// 한 번 플레이(세션) = 조건 하나. 세션은 웨이브(목표 stageKills개)를 이어 가다가 sessionMin분이 지나면
-// 그 웨이브가 끝날 때 마친다. 참가자는 세 조건을 세 세션으로 나눠 order 순서대로 한다.
+// 한 번 플레이(세션) = 조건 하나. 세션은 웨이브(목표 stageKills개) sessionWaves개를 하면 끝난다 (12/7부터, 예전에는 시간으로 끝냄).
+// 웨이브마다 지령 규칙 네 가지가 같은 수로 섞여 나오므로, 웨이브 수를 고정해야 모든 조건에서 규칙별 시행 수가 같다.
+// 참가자는 세 조건을 세 세션으로 나눠 order 순서대로 한다.
 const DEFAULTS = {
   pid: 'P1', order: 'ABC', cond: 'auto',
   near: 0.7, focal: 1.4, target: 6,
-  sessionMin: 3, stageKills: 12, practice: true, practiceKills: 6, monsterKills: 3,
+  sessionWaves: 4, stageKills: 12, practice: true, practiceKills: 8, monsterKills: 3,
   hudAngle: 20, hudDown: 10, nTargets: 4, targetAngle: 5, itiMin: 500, itiMax: 1200, keepCmd: true, hideHud: true, music: true,
+  cmdStyle: 'sentence', cmdSize: 1.4,
 };
 // 다음 지령까지의 간격(ms)은 itiMin~itiMax에서 시행마다 무작위로 고른다 (참가자가 지령 시각을 예상하지 못하게).
 // itiMin은 명중 효과(0.38초)가 다음 지령 전에 끝나도록 400 ms보다 짧게 두지 않는다.
@@ -95,15 +97,22 @@ const ITI_FLOOR = 400;
 const FIELDS = [
   ['pid', 'text'], ['order', 'text'], ['cond', 'text'],
   ['near', 'num'], ['focal', 'num'], ['target', 'num'],
-  ['sessionMin', 'num'], ['stageKills', 'num'], ['practice', 'check'], ['practiceKills', 'num'], ['monsterKills', 'num'],
+  ['sessionWaves', 'num'], ['stageKills', 'num'], ['practice', 'check'], ['practiceKills', 'num'], ['monsterKills', 'num'],
   ['hudAngle', 'num'], ['hudDown', 'num'], ['nTargets', 'num'], ['targetAngle', 'num'],
   ['itiMin', 'num'], ['itiMax', 'num'], ['keepCmd', 'check'], ['hideHud', 'check'], ['music', 'check'],
+  ['cmdStyle', 'text'], ['cmdSize', 'num'],
 ];
 function lsGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
 function lsSet(k, v) { try { localStorage.setItem(k, v); } catch { /* 저장 불가 */ } }
+// 설정 판 번호. 기기에 저장된 설정이 이보다 옛것이면, 기본값이 바뀐 항목은 새 기본값을 쓴다
+// (2: 12/7 지령 규칙 네 가지, 기초 훈련 6 → 8개, 세션 = 웨이브 4개).
+const SETTINGS_VER = 2;
 function loadSettings() {
-  try { return { ...DEFAULTS, ...JSON.parse(lsGet('hudexp.settings') || '{}') }; }
-  catch { return { ...DEFAULTS }; }
+  try {
+    const saved = JSON.parse(lsGet('hudexp.settings') || '{}');
+    if ((saved.ver || 1) < 2) { delete saved.practiceKills; delete saved.sessionMin; }
+    return { ...DEFAULTS, ...saved, ver: SETTINGS_VER };
+  } catch { return { ...DEFAULTS, ver: SETTINGS_VER }; }
 }
 let S = loadSettings();
 function fillForm() {
@@ -121,12 +130,15 @@ function readForm() {
     else s[k] = el.value.trim();
   }
   s.nTargets = Math.max(2, Math.min(10, Math.round(s.nTargets)));
-  s.sessionMin = Math.max(0.1, s.sessionMin);
+  s.ver = SETTINGS_VER;
+  s.sessionWaves = Math.max(1, Math.round(s.sessionWaves));
   s.stageKills = Math.max(1, Math.round(s.stageKills));
   s.practiceKills = Math.max(1, Math.round(s.practiceKills));
   s.monsterKills = Math.max(0, Math.round(s.monsterKills));
   s.itiMin = Math.max(ITI_FLOOR, Math.round(s.itiMin));
   s.itiMax = Math.max(s.itiMin, Math.round(s.itiMax));
+  if (s.cmdStyle !== 'short') s.cmdStyle = 'sentence';
+  s.cmdSize = Math.max(0.6, Math.min(3, s.cmdSize));
   if (!s.pid) s.pid = 'P';
   return s;
 }
@@ -396,23 +408,128 @@ function shuffle(a) {
   for (let i = a.length - 1; i > 0; i--) { const j = ri(i + 1); [a[i], a[j]] = [a[j], a[i]]; }
   return a;
 }
-// 정답 하나 + 색만 같은 것 + 모양(종류)만 같은 것 + 나머지 무작위 (모두 다른 조합)
-function genTargets(n) {
+const cmdOf = (spec, kind) => COLORS[spec.c].word + ' ' + (kind === 'monster' ? MONSTERS : SHAPES)[spec.s].word;
+
+// ============================================================
+// 지령 규칙 (12/7). 예전 지령("노란 별")은 단어가 여덟 개(색 4, 모양 4)뿐이고 형식이 늘 같았다.
+// 그래서 글자를 읽지 않고, 흐리거나 두 겹으로 보이는 단어 모양만으로도 알아볼 수 있었다
+// (눈을 표적 거리에 둔 채, 곧 HUD 거리로 수렴을 바꾸지 않고 흘겨서 읽음).
+// 이제 규칙 네 가지를 시행마다 섞고, 지령을 작은 글자(cmdSize°, 기본 1.4°)의 두 줄 문장으로 쓴다.
+//   both 색과 모양 · one 하나만(색 또는 모양만) · pos 자리(같은 색 둘 중 왼쪽·오른쪽·위·아래)
+//   trap 함정(같은 종류 둘 중 함정 색이 아닌 것, 함정을 쏘면 경험치가 깎임)
+// 어느 규칙이든 한 단어만 흘끗 보면 틀리기 쉽게 표적을 짠다 (색만 같은 것, 같은 색 둘, 같은 종류 둘).
+// 웨이브마다 네 규칙을 같은 수로 넣고 순서만 섞는다 (makeDeck). 그래서 조건 사이에 규칙 구성이 똑같다.
+// 표적을 볼 때 HUD는 A에서 4.6°, B에서 2.0° 어긋나 두 겹으로 보이는데, 작은 글자의 줄에서는 두 겹이 서로 겹쳐 읽을 수 없다.
+// 한 줄은 10음절 이하라서 기본 크기에서는 글자를 줄이지 않는다 (가장 긴 줄 약 15°, HUD 안쪽 너비 약 17.6°).
+// 핵심 단어는 색·굵기로 강조하지 않는다. 판단(더 왼쪽인지, 함정인지)은 확인 뒤 표적을 보고 하므로
+// 조준 구간(aim_ms)에 들어가고, 세 조건에서 같다.
+// ============================================================
+const RULES = ['both', 'one', 'pos', 'trap'];
+const RULE_NAME = { both: '색과 모양', one: '하나만', pos: '자리', trap: '함정' };
+const TRAP_PENALTY = 50; // 함정을 쏘면 깎이는 경험치 (오답이라 콤보도 끊김)
+const COLOR_NOUN = ['빨간색', '파란색', '초록색', '노란색'];
+// 자리 규칙: 같은 색 두 표적 a, b 중 정답 고르기. 위·아래는 두 줄(el 0, 12) 중 어느 줄인지로 정한다.
+const DIRS = {
+  left: { word: '왼쪽', phrase: '더 왼쪽 것', ok: (a, b) => a.az !== b.az, pick: (a, b) => (a.az < b.az ? a : b) },
+  right: { word: '오른쪽', phrase: '더 오른쪽 것', ok: (a, b) => a.az !== b.az, pick: (a, b) => (a.az > b.az ? a : b) },
+  up: { word: '위', phrase: '위쪽 줄의 것', ok: (a, b) => a.el !== b.el, pick: (a, b) => (a.el > b.el ? a : b) },
+  down: { word: '아래', phrase: '아래쪽 줄의 것', ok: (a, b) => a.el !== b.el, pick: (a, b) => (a.el < b.el ? a : b) },
+};
+// 문장 틀 (규칙마다 두 개, 핵심 단어 자리가 다름). {C} 색(노란), {Cn} 색 이름(노란색), {T}/{Tn} 함정 색,
+// {N} 모양(별) 또는 몬스터(슬라임), {D} 자리. {N이}·{N을}·{N은}은 받침에 맞춰 이/가, 을/를, 은/는.
+const TPL = {
+  both: {
+    symbol: [['{C} 과녁들 가운데', '{N이} 그려진 것을 쏴라!'], ['{N이} 그려진 과녁 중', '{Cn}을 쏴라!']],
+    monster: [['{C} 무리 속에서', '{N을} 처치하라!'], ['{N} 떼 가운데', '{C} 녀석을 쏴라!']],
+  },
+  one_shape: {
+    symbol: [['{N이} 그려진 과녁을', '색 상관없이 쏴라!'], ['색은 상관없다.', '{N} 과녁을 쏴라!']],
+    monster: [['{N이} 보이면', '색 상관없이 쏴라!'], ['색은 상관없다.', '{N을} 처치하라!']],
+  },
+  one_color: {
+    symbol: [['{C} 과녁을 찾아', '모양 상관없이 쏴라!'], ['모양은 상관없다.', '{C} 과녁을 쏴라!']],
+    monster: [['{C} 녀석을 찾아', '종류 상관없이 쏴라!'], ['종류는 상관없다.', '{C} 녀석을 쏴라!']],
+  },
+  pos: {
+    symbol: [['{C} 과녁이 둘이다.', '{D}을 쏴라!'], ['{C} 과녁 둘 중', '{D}을 쏴라!']],
+    monster: [['{C} 녀석이 둘이다.', '{D}을 쏴라!'], ['{C} 녀석 둘 중', '{D}을 쏴라!']],
+  },
+  trap: {
+    symbol: [['{T} {N} 과녁은 함정!', '다른 {N} 과녁을 쏴라!'], ['{N} 과녁 중 {Tn}은', '함정이다. 다른 걸 쏴라!']],
+    monster: [['{T} {N은} 함정!', '다른 {N을} 쏴라!'], ['{N} 중 {Tn}은', '함정이다. 다른 걸 쏴라!']],
+  },
+};
+const hasBatchim = (w) => { const c = w.charCodeAt(w.length - 1) - 0xAC00; return c >= 0 && c < 11172 && c % 28 !== 0; };
+const JOSA = { 이: ['이', '가'], 을: ['을', '를'], 은: ['은', '는'] };
+function fillTpl(t, v) {
+  return t.replace(/\{([A-Za-z]+)(이|을|은)?\}/g, (_, k, j) => (j ? v[k] + JOSA[j][hasBatchim(v[k]) ? 0 : 1] : v[k]));
+}
+
+// 웨이브 하나의 규칙 순서. 본 세션·체험: 네 규칙을 같은 수로(목표 수가 4의 배수일 때) 넣고 순서만 섞는다.
+// 기초 훈련: 규칙을 하나씩 차례로 배운다 (8개면 규칙마다 2개).
+function makeDeck(n, practice) {
+  const d = Array.from({ length: n }, (_, k) => RULES[practice ? Math.floor(k * RULES.length / n) : k % RULES.length]);
+  return practice ? d : shuffle(d);
+}
+
+// 한 시행의 표적과 지령. specs[0]이 정답. 표적끼리는 (색, 모양) 조합이 모두 다르다 (미리 만든 모델을 하나씩 쓰므로).
+// key는 짧은 요약(기록 열 command), lines는 HUD에 보이는 두 줄 (짧은 형식이면 null), detail은 규칙의 세부(기록 열 rule_detail).
+function genTrial(rule, kind, n) {
+  const NW = kind === 'monster' ? MONSTERS : SHAPES;
   const c0 = ri(4), s0 = ri(4);
   const items = [{ c: c0, s: s0, correct: true }];
   const used = new Set([c0 + ',' + s0]);
-  const add = (c, s) => {
+  const add = (c, s, extra = {}) => {
     const k = c + ',' + s;
-    if (items.length >= n || used.has(k)) return false;
-    used.add(k); items.push({ c, s, correct: false }); return true;
+    if (items.length >= n || used.has(k)) return;
+    used.add(k); items.push({ c, s, correct: false, ...extra });
   };
-  while (items.length < Math.min(n, 2) && !add(c0, ri(4)));
-  while (items.length < Math.min(n, 3) && !add(ri(4), s0));
-  while (items.length < n) add(ri(4), ri(4));
-  const slots = shuffle(SLOTS.slice()).slice(0, n);
-  return items.map((it, i) => ({ ...it, az: slots[i].az, el: slots[i].el }));
+  const fill = (okC, okS) => { // 나머지 표적: 조건에 맞는 조합 중 무작위
+    const pool = [];
+    for (let c = 0; c < 4; c++) for (let s = 0; s < 4; s++) if (okC(c) && okS(s)) pool.push([c, s]);
+    for (const [c, s] of shuffle(pool)) add(c, s);
+  };
+  const any = () => true;
+  const other = (x) => (x + 1 + ri(3)) % 4;
+  const v = { C: COLORS[c0].word, Cn: COLOR_NOUN[c0], N: NW[s0].word };
+  let detail = '', key, tplKey = rule;
+  if (rule === 'one') { // 색이나 모양 하나만 맞으면 된다. 그 색(모양)은 하나뿐
+    detail = ri(2) ? 'color' : 'shape';
+    tplKey = 'one_' + detail;
+    if (detail === 'shape') fill(any, (s) => s !== s0); else fill((c) => c !== c0, any);
+    key = detail === 'shape' ? `${NW[s0].word} (색 무관)` : `${COLORS[c0].word} (${kind === 'monster' ? '종류' : '모양'} 무관)`;
+  } else if (rule === 'pos') { // 같은 색 둘(모양은 다름), 나머지는 다른 색
+    detail = Object.keys(DIRS)[ri(4)];
+    add(c0, other(s0));
+    fill((c) => c !== c0, any);
+    v.D = DIRS[detail].phrase;
+    key = `${COLORS[c0].word} · ${DIRS[detail].word}`;
+  } else if (rule === 'trap') { // 같은 종류 둘(정답 + 함정 색), 나머지는 다른 종류
+    const ct = other(c0);
+    detail = COLORS[ct].k;
+    add(ct, s0, { trap: true });
+    fill(any, (s) => s !== s0);
+    v.T = COLORS[ct].word; v.Tn = COLOR_NOUN[ct];
+    key = `${NW[s0].word} (${COLORS[ct].word} 함정)`;
+  } else { // both: 정답 + 색만 같은 것 + 모양(종류)만 같은 것 + 나머지 무작위
+    add(c0, other(s0)); add(other(c0), s0);
+    fill(any, any);
+    key = cmdOf(items[0], kind);
+  }
+  let slots = shuffle(SLOTS.slice());
+  if (rule === 'pos') { // 같은 색 두 표적(items[0], items[1])을 방향이 갈리는 두 자리에 둔다
+    const a = slots[0], b = slots.find((x) => DIRS[detail].ok(a, x));
+    const win = DIRS[detail].pick(a, b);
+    slots = [win, win === a ? b : a, ...slots.filter((x) => x !== a && x !== b)];
+  }
+  const specs = items.map((it, i) => ({ ...it, az: slots[i].az, el: slots[i].el }));
+  if (S.cmdStyle === 'short') return { specs, key, lines: null, tpl: '', detail };
+  const list = TPL[tplKey][kind];
+  const vi = ri(list.length);
+  return { specs, key, lines: list[vi].map((l) => fillTpl(l, v)), tpl: `${tplKey}-${'ab'[vi]}`, detail };
 }
-const cmdOf = (spec, kind) => COLORS[spec.c].word + ' ' + (kind === 'monster' ? MONSTERS : SHAPES)[spec.s].word;
+// 지령 글자 크기(px): HUD 캔버스 가로 1024 px = hudAngle°. 시각각으로 정하므로 HUD 거리와 상관없이 같은 크기로 보인다.
+const cmdPx = () => Math.round(S.cmdSize * 1024 / S.hudAngle);
 
 // ============================================================
 // HUD (퀘스트 창): 공간 정면에 고정 (머리를 따라다니지 않음).
@@ -1239,14 +1356,14 @@ function showIntro() {
   else say(game.sessionNo > 1 ? 'owlStartAgain' : 'owlStart');
   const lines = r.practice
     ? [
-      '퀘스트 창에 목표가 뜨면 읽으세요.',
-      `읽었으면 ${confirmKey()}, 나타난 적 중 목표를 ${shootKey()}!`,
-      `목표 ${r.goal}개를 맞히면 끝. 마지막엔 몬스터도 나온다.`,
+      `지령을 끝까지 읽고 ${confirmKey()}, 나타난 적 중 목표를 ${shootKey()}!`,
+      S.cmdStyle === 'short' ? '지령은 색과 모양 두 단어.' : '규칙 네 가지: 색과 모양 · 하나만 · 자리 · 함정',
+      S.cmdStyle === 'short' ? `목표 ${r.goal}개를 맞히면 끝. 마지막엔 몬스터도 나온다.` : `함정을 쏘면 경험치가 깎인다. 목표 ${r.goal}개를 맞히면 끝.`,
       `일시정지: ${pauseKey()}`,
     ]
     : [
-      `웨이브마다 목표 ${r.goal}개 · 마지막 ${r.monsters}개는 몬스터`,
-      `약 ${S.sessionMin}분 동안 웨이브가 이어집니다.`,
+      `웨이브 ${S.sessionWaves}개 · 웨이브마다 목표 ${r.goal}개 (마지막 ${r.monsters}개는 몬스터)`,
+      S.cmdStyle === 'short' ? '지령을 읽고 목표만 쏘세요.' : '네 가지 규칙이 섞여 나온다. 지령을 끝까지 읽을 것!',
       '연속으로 맞히면 콤보 경험치!',
       '정면을 보고, 준비되면 시작을 누르세요.',
     ];
@@ -1266,8 +1383,10 @@ function startRound() {
   const d = hudDistOf(r.cond);
   setHudDistance(d);
   const now = performance.now();
-  game.R = { ...r, hudDist: d, startT: now, endAt: r.booth ? Infinity : now + S.sessionMin * 60000, // 체험은 끝없이
-    wave: 1, waveHits: 0, finalWave: false,
+  // 세션은 웨이브 sessionWaves개 (기초 훈련은 한 번, 체험은 끝없이)
+  const waves = r.booth ? Infinity : r.practice ? 1 : S.sessionWaves;
+  game.R = { ...r, hudDist: d, startT: now, waves, deck: makeDeck(r.goal, r.practice),
+    wave: 1, waveHits: 0, finalWave: !r.practice && waves === 1,
     score: 0, combo: 0, maxCombo: 0, hits: 0, wrongs: 0, misses: 0, n: 0 };
   game.T = null;
   game.fb = null;
@@ -1288,13 +1407,15 @@ function scheduleNextTrial(from) {
 function newTrial(now) {
   const R = game.R;
   const kind = R.waveHits >= R.goal - R.monsters ? 'monster' : 'symbol';
-  let specs;
-  do { specs = genTargets(S.nTargets); } while (cmdOf(specs[0], kind) === game.lastCmd);
-  game.lastCmd = cmdOf(specs[0], kind);
+  // 규칙은 웨이브의 순서표(R.deck)에서 이 웨이브의 몇 번째 명중인지로 고른다. 일시정지로 끊긴 시행은 같은 규칙으로 다시 한다.
+  const rule = S.cmdStyle === 'short' ? 'both' : (R.deck && R.deck[R.waveHits]) || 'both';
+  let t;
+  do { t = genTrial(rule, kind, S.nTargets); } while (t.key === game.lastCmd);
+  game.lastCmd = t.key;
   R.n++;
   game.fb = null; // 앞 시행의 "명중!" 같은 표시가 새 지령의 안내를 덮지 않게
-  game.T = { n: R.n, kind, specs, cmd: cmdOf(specs[0], kind), state: 'read', cond: R.cond,
-    tCmd: now, tConfirm: 0, tHit: 0, wrong: 0, miss: 0, early: 0, iti: game.nextIti };
+  game.T = { n: R.n, kind, rule, detail: t.detail, specs: t.specs, cmd: t.key, lines: t.lines, tpl: t.tpl, state: 'read', cond: R.cond,
+    tCmd: now, tConfirm: 0, tHit: 0, wrong: 0, trap: 0, miss: 0, early: 0, iti: game.nextIti };
 }
 
 function confirmCmd() {
@@ -1338,7 +1459,10 @@ function shoot(res, ctrl, delay = 0) {
     scheduleNextTrial(now + delay);
   } else {
     T.wrong++; R.wrongs++; R.combo = 0;
-    game.fb = { text: '목표가 아니에요!', color: '#ff8b7b', until: now + delay + 600 };
+    if (g.userData.spec.trap) { // 함정: 오답이면서 경험치도 깎인다 (모든 조건에서 같은 규칙)
+      T.trap++; R.score = Math.max(0, R.score - TRAP_PENALTY);
+      game.fb = { text: `함정이다! -${TRAP_PENALTY} EXP`, color: '#ff8b7b', until: now + delay + 600 };
+    } else game.fb = { text: '목표가 아니에요!', color: '#ff8b7b', until: now + delay + 600 };
     const at = res.point.clone();
     after(delay, () => {
       if (g.parent !== targetGroup) return;
@@ -1426,15 +1550,15 @@ function updateFx(now) {
 }
 let fxLast = 0;
 
-// 웨이브를 깼을 때: 정해진 시간이 지났으면 세션 끝, 아니면 잠깐 쉬고 다음 웨이브.
+// 웨이브를 깼을 때: 정해진 웨이브 수를 다 했으면 세션 끝, 아니면 잠깐 쉬고 다음 웨이브 (규칙 순서표도 새로 섞음).
 // 쉬는 동안(지령이 없을 때)만 알림이 뜨므로 지령~명중 측정에는 들어가지 않는다.
 function waveCleared(now) {
   const R = game.R;
-  if (R.practice || R.finalWave || now >= R.endAt) { endRound(); return; }
+  if (R.practice || R.wave >= R.waves) { endRound(); return; }
   const done = R.wave;
-  const avg = (now - R.startT) / done; // 웨이브 하나에 걸린 평균 시간
   R.wave++; R.waveHits = 0;
-  R.finalWave = now + avg >= R.endAt; // 다음 웨이브가 끝날 때쯤 시간이 다 되면 그게 마지막
+  R.deck = makeDeck(R.goal, false);
+  R.finalWave = R.wave === R.waves;
   const nt = Math.min(done, GUN_TIERS.length - 1);
   const up = nt !== game.gunTier;
   if (up) { setGunTier(nt); haptic(null, 0.7, 120); }
@@ -1593,7 +1717,6 @@ function resumeGame() {
   game.phase = from.phase;
   if (from.phase === 'play') {
     panel.hide();
-    game.R.endAt += performance.now() - from.t; // 쉬는 동안은 세션 시간에 넣지 않음
     game.hudNoticeUntil = 0;
     scheduleNextTrial(performance.now() + 400);
     hud.key = '';
@@ -1645,14 +1768,18 @@ function logTrial(T, completed, paused = false) {
     fps: (game.xrSession && game.xrSession.frameRate) || '',
     practice: R.practice ? 1 : 0, cond: R.cond, cond_name: COND[R.cond].name,
     hud_dist_m: R.hudDist, target_dist_m: S.target, wave: R.wave, trial: T.n, target_kind: T.kind, command: T.cmd,
+    rule: T.rule, rule_detail: T.detail || '',
     target_az_deg: T.specs[0].az, target_el_deg: T.specs[0].el,
     t_in_round_ms: r1(T.tCmd - R.startT), iti_ms: T.iti ?? '',
     read_ms: T.tConfirm ? r1(T.tConfirm - T.tCmd) : '',
     aim_ms: T.tHit ? r1(T.tHit - T.tConfirm) : '',
     total_ms: T.tHit ? r1(T.tHit - T.tCmd) : '',
-    wrong_hits: T.wrong, misses: T.miss, early_shots: T.early,
+    wrong_hits: T.wrong, trap_hits: T.trap, misses: T.miss, early_shots: T.early,
     combo_after: R.combo, score_after: R.score, completed: completed ? 1 : 0,
     paused: paused ? 1 : 0,
+    // 12/7 추가: 규칙(rule, rule_detail, trap_hits는 위), 지령 형식(sentence/short), 문장 틀, HUD에 보인 글, 글자 크기(시각각 °)
+    cmd_style: T.lines ? 'sentence' : 'short', cmd_tpl: T.tpl || '',
+    cmd_text: T.lines ? T.lines.join(' / ') : T.cmd, cmd_size_deg: S.cmdSize,
   });
   saveSession();
 }
@@ -1660,10 +1787,10 @@ function logRound(R) {
   log.rounds.push({
     session: game.sessionId, participant: S.pid, order: S.order, session_no: game.sessionNo, mode: game.mode,
     cond: R.cond, cond_name: COND[R.cond].name, hud_dist_m: R.hudDist,
-    session_min: S.sessionMin, waves: R.wave, goal_per_wave: R.goal, monsters_per_wave: R.monsters, wall_sec: R.wallSec,
+    session_waves: R.practice ? 1 : S.sessionWaves, waves: R.wave, goal_per_wave: R.goal, monsters_per_wave: R.monsters, wall_sec: R.wallSec,
     hits: R.hits, wrong_hits: R.wrongs, misses: R.misses,
     score: R.score, max_combo: R.maxCombo, stars: R.stars, eye_fatigue: R.eye, dizziness: R.dizzy,
-    pref_comfort: '', pref_play: '',
+    pref_comfort: '', pref_play: '', cmd_style: S.cmdStyle, cmd_size_deg: S.cmdSize,
   });
   saveSession();
 }
@@ -1779,12 +1906,17 @@ function renderNextInfo(setPractice) {
 function hudState(now) {
   const R = game.R, T = game.T;
   const st = { kills: R.waveHits, goal: R.goal, score: R.score, combo: R.combo,
-    wave: R.booth ? `${R.cond} · ${R.hudDist} m` : R.practice ? '' : R.finalWave ? '마지막 웨이브' : `웨이브 ${R.wave}` };
+    // 기초 훈련에서만 위쪽 줄에 지금 규칙 이름을 보여 준다 (본 세션에서는 문장을 읽어야만 규칙을 안다)
+    wave: R.booth ? `${R.cond} · ${R.hudDist} m`
+      : R.practice ? (T && T.lines ? `규칙 · ${RULE_NAME[T.rule]}` : '')
+        : R.finalWave ? '마지막 웨이브' : `웨이브 ${R.wave} / ${R.waves}` };
   const fb = game.fb && now < game.fb.until ? game.fb : null;
   if (T) {
-    if (T.state === 'read') { st.cmd = T.cmd; st.prompt = game.mode === 'vr' ? 'A/X 버튼으로 확인' : 'Space로 확인'; }
+    const cmd = T.lines || T.cmd;
+    st.cmdPx = cmdPx();
+    if (T.state === 'read') { st.cmd = cmd; st.prompt = game.mode === 'vr' ? 'A/X 버튼으로 확인' : 'Space로 확인'; }
     else {
-      if (S.keepCmd) { st.cmd = T.cmd; st.cmdDim = true; }
+      if (S.keepCmd) { st.cmd = cmd; st.cmdDim = true; }
       st.prompt = game.mode === 'vr' ? '방아쇠로 쏘세요' : '클릭으로 쏘세요';
       st.promptColor = '#f7dfa6';
     }
@@ -1940,6 +2072,18 @@ if (location.search.includes('debug')) {
     },
     hudWorld: () =>hud.mesh.getWorldPosition(new THREE.Vector3()).toArray().map((v) => +v.toFixed(3)),
     hudVisible: () => hud.group.visible,
+    // 지금 지령 (핵심 말, HUD 두 줄, 문장 틀)과 HUD 캔버스를 화면에 크게 띄우기
+    cmd: () => game.T && { key: game.T.cmd, rule: game.T.rule, detail: game.T.detail, lines: game.T.lines, tpl: game.T.tpl, px: cmdPx() },
+    // 규칙 검사용: 시행 하나를 만들어 보기 (표적·지령), 웨이브 규칙 순서표
+    gen: (rule, kind = 'symbol', n = S.nTargets) => genTrial(rule, kind, n),
+    deck: (n = S.stageKills, practice = false) => makeDeck(n, practice),
+    names: { COLORS: COLORS.map((c) => c.word), SHAPES: SHAPES.map((s) => s.word), MONSTERS: MONSTERS.map((m) => m.word) },
+    hudView(on = true) {
+      const cv = hud.tex.image;
+      if (!on) { cv.remove(); return; }
+      Object.assign(cv.style, { position: 'fixed', left: '0', top: '0', width: '100vw', height: 'auto', zIndex: 50, background: '#222' });
+      document.body.appendChild(cv);
+    },
     // 부스 체험 모드: 거리 바꾸기, 설명판 상태와 위치
     booth: (step, to) => boothSwitch(step, to),
     concept: () => ({ visible: concept.group.visible, spec: conceptSpec(),

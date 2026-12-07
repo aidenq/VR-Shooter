@@ -213,10 +213,22 @@ export function drawQuest(c, W, H, st) {
   c.textAlign = 'right'; c.fillStyle = st.combo >= 3 ? '#ffd27a' : '#f4e8cc'; c.fillText(cb, W - 60, y);
   drawIcon(c, 'flame', W - 60 - cw - 28, y, 42, { hot: st.combo >= 3 });
   if (st.cmd) {
-    c.textAlign = 'center'; c.font = `900 150px ${FONT}`;
-    c.shadowColor = 'rgba(0,0,0,0.75)'; c.shadowBlur = 14; c.shadowOffsetY = 4;
+    // 지령: 한 줄(짧은 형식) 또는 두 줄 문장. 글자 크기 st.cmdPx는 시각각으로 정한 값 (예전 짧은 지령은 150 px ≈ 2.9°).
+    // 두 줄 문장은 핵심 단어를 강조하지 않고 모두 같은 색·굵기로 쓴다. 넓거나 아래 안내 줄과 겹치면(설정에서 키운 경우만) 줄인다.
+    const lines = Array.isArray(st.cmd) ? st.cmd : [st.cmd];
+    const two = lines.length > 1;
+    let px = st.cmdPx || 150;
+    const fit = (p) => { c.font = `${p >= 110 ? 900 : 700} ${p}px ${FONT}`; return Math.max(...lines.map((l) => c.measureText(l).width)); };
+    if (two) px = Math.min(px, 92);
+    const wMax = W - 120;
+    const w0 = fit(px);
+    if (w0 > wMax) { px = Math.floor(px * wMax / w0); fit(px); }
+    const lh = px * 1.38;
+    const cy = two ? 240 : 266;
+    c.textAlign = 'center';
+    c.shadowColor = 'rgba(0,0,0,0.75)'; c.shadowBlur = Math.max(4, px * 0.09); c.shadowOffsetY = Math.max(2, px * 0.027);
     c.fillStyle = st.cmdDim ? 'rgba(255,244,220,0.4)' : '#fffaf0';
-    c.fillText(st.cmd, W / 2, 266);
+    lines.forEach((l, i) => c.fillText(l, W / 2, cy + (i - (lines.length - 1) / 2) * lh));
     c.shadowColor = 'transparent'; c.shadowBlur = 0; c.shadowOffsetY = 0;
   }
   if (st.prompt) {

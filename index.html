@@ -122,7 +122,7 @@
         <label>A 가까이: HUD 거리 (m) <input id="f_near" type="number" step="0.05" min="0.2"></label>
         <label>B 초점 거리: HUD 거리 (m) <input id="f_focal" type="number" step="0.05" min="0.2"></label>
         <label>C 표적 거리 = HUD 거리 (m) <input id="f_target" type="number" step="0.5" min="1"></label>
-        <label>세션 길이 (분, 웨이브 단위로 끝남) <input id="f_sessionMin" type="number" step="0.5" min="0.5"></label>
+        <label>세션 길이 (웨이브 수, 규칙 네 가지가 웨이브마다 같은 수로 섞임) <input id="f_sessionWaves" type="number" step="1" min="1"></label>
         <label>웨이브당 목표 수 <input id="f_stageKills" type="number" step="1" min="1"></label>
         <label>웨이브마다 마지막 몇 개를 몬스터로 <input id="f_monsterKills" type="number" step="1" min="0"></label>
         <label>기초 훈련 목표 수 <input id="f_practiceKills" type="number" step="1" min="1"></label>
@@ -138,6 +138,13 @@
           <label>표적 크기 (시각각 °) <input id="f_targetAngle" type="number" step="0.5" min="1"></label>
           <label>다음 지령까지 최소 (ms, 400 이상) <input id="f_itiMin" type="number" step="50" min="400"></label>
           <label>다음 지령까지 최대 (ms) <input id="f_itiMax" type="number" step="50" min="400"></label>
+          <label>지령 형식
+            <select id="f_cmdStyle">
+              <option value="sentence">규칙 네 가지를 섞은 두 줄 문장 (기본)</option>
+              <option value="short">예전: 색과 모양 두 단어만 ("노란 별")</option>
+            </select>
+          </label>
+          <label>지령 글자 크기 (시각각 °, 예전 2.9) <input id="f_cmdSize" type="number" step="0.1" min="0.6" max="3"></label>
           <label class="inline"><input id="f_hideHud" type="checkbox"> HUD는 지령을 읽는 동안만 보이기 (확인 뒤, 명중 뒤 다음 지령까지 숨김)</label>
           <label class="inline"><input id="f_keepCmd" type="checkbox"> HUD를 숨기지 않을 때: 확인 뒤에도 지령을 흐리게 남겨 둠</label>
         </div>
