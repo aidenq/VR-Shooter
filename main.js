@@ -7,7 +7,7 @@ import {
 } from './art.js';
 import { loadModels } from './models.js';
 import { makeShootables } from './props.js';
-import { makeMiniGames, SWORD_LEN } from './minigames.js';
+import { makeMiniGames, makeHeldSword } from './minigames.js';
 
 // 더빙 대사. 음성 파일을 demo/audio/ 에 넣으면 재생되고, 파일이 없으면 글자만 뜬다.
 // '안내'는 HUD 자막, '부엉 교관'은 부엉이 옆 말풍선으로 나온다.
@@ -1126,6 +1126,10 @@ for (let i = 0; i < 2; i++) {
   c.addEventListener('disconnected', () => { c.userData.src = null; c.visible = false; reticle.visible = false; });
   c.addEventListener('selectstart', () => { if (c.visible) onShoot(controllerRay(c), c); });
   scene.add(c);
+  // 컨트롤러를 쥔 자리(손바닥 가운데, −Z가 손잡이를 따라 엄지 쪽). 부스 놀이의 검은 여기에 붙인다 (총·조준선은 위 c)
+  const grip = renderer.xr.getControllerGrip(i);
+  scene.add(grip);
+  c.userData.grip = grip;
   controllers.push(c);
 }
 function controllerRay(c) {
@@ -1162,11 +1166,12 @@ function updateRays(now) {
   if (game.mode === 'vr') {
     for (const c of controllers) {
       if (!c.visible) continue;
-      // 무기를 고르기 전에는 빈손: 총 없이 조준선만 손에서 나간다. 부스 놀이에서는 검을 들고, 조준선은 칼끝에서 나간다
+      // 무기를 고르기 전에는 빈손: 총 없이 조준선만 손에서 나간다. 부스 놀이에서는 검을 쥐고(쥐는 자리에서 위로),
+      // 안내판·결과판을 가리키는 조준선은 빈손 때처럼 컨트롤러 앞에서 나간다 (휘두르는 동안은 숨김)
       const wpn = game.gunEquipped ? game.weapon : null;
       c.userData.gun.visible = wpn === 'gun';
       mini.showHeld(c, wpn === 'sword');
-      const start = wpn === 'gun' ? MUZZLE : wpn === 'sword' ? SWORD_LEN : 0;
+      const start = wpn === 'gun' ? MUZZLE : 0;
       c.userData.line.position.z = -start;
       let res = castScene(controllerRay(c));
       // 검을 휘두르는 동안에는 조준선을 감춘다
@@ -2083,7 +2088,7 @@ function hudState(now) {
 // ============================================================
 function backToArmory() { hush(); panel.hide(); startSession(game.mode, true); }
 const mini = makeMiniGames({
-  scene, camera, game, panel, haptic, addFxObj, musicStart, musicStop, pauseKey, beep, sweep, chime, controllers, backToArmory,
+  scene, camera, game, panel, haptic, addFxObj, musicStart, musicStop, pauseKey, beep, sweep, chime, backToArmory,
   audio: () => (actx && noiseBuf ? { actx, noise: noiseHit, tone: toneHit } : null),
   floorY: () => -anchor.pos.y, // 공간 기준(눈 위치)에서 본 바닥 높이
   deskRay: () => {
@@ -2092,7 +2097,7 @@ const mini = makeMiniGames({
     return raycaster;
   },
 });
-for (const c of controllers) mini.attach(c);
+for (const c of controllers) mini.attach(c, c.userData.grip);
 
 function loop() {
   const now = performance.now();
@@ -2218,6 +2223,21 @@ if (location.search.includes('debug')) {
     game, log: () => log, tick: () => loop(), click: (i) => panel.click(i), panelTitle: () => panel.spec && panel.spec.title,
     // 그리기 부담: 그리기 호출 수와 삼각형 수 (마지막 프레임)
     load: () => { loop(); const r = renderer.info.render; return { calls: r.calls, tris: r.triangles }; },
+    // 손에 쥔 검을 눈앞에 띄운다: 쥐는 자리(손바닥 가운데)를 빨간 점으로, 주먹 자리를 파란 상자로,
+    // 칼날이 위로 서게 옆에서 본 모습 (브라우저 확인용)
+    swordPreview(on = true, yawDeg = 90) {
+      if (window.__sp) { camera.remove(window.__sp); window.__sp = null; }
+      if (!on) return;
+      const g = new THREE.Group(), h = makeHeldSword();
+      h.visible = true; h.rotation.x = Math.PI / 2; // 쥐는 자리의 −Z(칼날)를 위로
+      const palm = new THREE.Mesh(new THREE.SphereGeometry(0.02, 12, 8), new THREE.MeshBasicMaterial({ color: 0xff2020, depthTest: false }));
+      palm.renderOrder = 999;
+      const fist = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.1, 0.06), new THREE.MeshBasicMaterial({ color: 0x3399ff, wireframe: true }));
+      g.add(h, palm, fist);
+      g.rotation.y = yawDeg * DEG;
+      g.position.set(0, -0.35, -1.5);
+      camera.add(g); window.__sp = g;
+    },
     // 손에 드는 권총을 눈앞에 띄워 모양을 본다 (브라우저 확인용)
     gunPreview(on = true) {
       if (window.__gp) { camera.remove(window.__gp); window.__gp = null; }

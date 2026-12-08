@@ -17,17 +17,25 @@ const mtof = (m) => 440 * 2 ** ((m - 69) / 12);
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
 const additive = (o = {}) => ({ transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, ...o });
 
-// 손에 드는 검 (전시용 모델을 앞(−Z)으로 눕힌다). 칼끝이 앞쪽 끝.
-export const SWORD_LEN = 0.95; // 손 → 칼끝 (m)
-function heldSword() {
-  const holder = new THREE.Group();
-  const m = makeDisplayWeapon('sword'); // 세워진 모델, 가장 긴 변 0.74 m, 가운데가 원점
-  const len = SWORD_LEN + 0.12;
+// 손에 드는 검. VR에서는 컨트롤러의 쥐는 자리(grip space)에 붙인다: 원점이 손바닥 가운데, −Z가 주먹 쥔 손의
+// 엄지 쪽으로 손잡이를 따라 나가는 방향, X가 손바닥에 수직이다. 그래서 칼날은 주먹 위로 뻗고(−Z),
+// 칼의 넓은 면은 손바닥과 나란하다(두께 방향 = X). 손바닥 가운데가 날밑 바로 아래(PALM)에 오게 쥔다.
+// (12/8 처음 판은 조준선 방향(target ray)에 붙여서 검이 앞으로 누워 있었다)
+const SWORD_TOTAL = 1.07; // 검 전체 길이 (m)
+const HILT = 0.28 * SWORD_TOTAL; // 손잡이 끝 → 날밑 아래 (KayKit 검 모델의 비율, 손잡이 + 둥근 끝)
+const PALM = 0.06; // 손바닥 가운데 → 날밑 아래: 검지가 날밑에 닿을 듯 말 듯
+export const SWORD_LEN = SWORD_TOTAL - HILT + PALM; // 손바닥 → 칼끝 (m), 약 0.83
+export function makeHeldSword() {
+  const holder = new THREE.Group(), pivot = new THREE.Group();
+  const m = makeDisplayWeapon('sword'); // 세워진 모델, 가장 긴 변 0.74 m, 가운데가 원점, 넓은 면이 +Z를 봄
+  const len = SWORD_TOTAL;
   const s = len / 0.74;
   m.scale.set(s * 0.62, s, s * 0.8); // 길이만 늘이고 폭은 좁게 (전시용 검은 폭이 넓다)
-  m.rotation.x = -Math.PI / 2; // 칼끝 → 앞
-  m.position.z = 0.12 - len / 2; // 손잡이 끝이 손보다 조금 뒤
-  holder.add(m);
+  m.rotation.x = -Math.PI / 2; // 칼끝 → −Z (이때 폭은 X, 두께는 Y)
+  m.position.z = len / 2 - SWORD_LEN; // 칼끝이 손바닥에서 −Z로 SWORD_LEN, 손잡이 끝은 주먹 아래로 나온다
+  pivot.rotation.z = Math.PI / 2; // 폭 → Y, 두께 → X (넓은 면이 손바닥과 나란하게)
+  pivot.add(m);
+  holder.add(pivot);
   holder.visible = false;
   return holder;
 }
@@ -60,7 +68,8 @@ function makeBoard() {
 // ctx: main.js가 넘겨주는 것
 //   scene, camera, game, panel, haptic, addFxObj, musicStart, musicStop, pauseKey(), beep, sweep, chime,
 //   audio() → { actx, noise: (type, f0, f1, dur, vol, pan, delay, q) => void, tone: (type, f0, f1, dur, vol, pan, delay) => void } 또는 null,
-//   floorY(), deskRay() → Raycaster | null (브라우저 마우스), controllers, backToArmory()
+//   floorY(), deskRay() → Raycaster | null (브라우저 마우스), backToArmory()
+//   (컨트롤러는 M.attach(controller, grip)으로 하나씩 붙인다)
 // ============================================================
 export function makeMiniGames(ctx) {
   const group = new THREE.Group();
@@ -68,12 +77,12 @@ export function makeMiniGames(ctx) {
   ctx.scene.add(group);
   const M = { group, active: () => M.on, on: false, state: 'off', debugAuto: false };
 
-  // 손에 드는 검: 컨트롤러마다 하나, 브라우저는 화면 오른쪽 아래에서 마우스 쪽으로
-  const held = new Map(); // controller → 검
-  M.attach = (c) => { const h = heldSword(); c.add(h); held.set(c, h); };
-  const desk = heldSword();
+  // 손에 드는 검: 컨트롤러마다 쥐는 자리(grip)에 하나, 브라우저는 화면 오른쪽 아래에서 마우스 쪽으로
+  const held = new Map(); // controller(조준선·버튼) → { sword, grip }
+  M.attach = (c, grip) => { const sword = makeHeldSword(); grip.add(sword); held.set(c, { sword, grip }); };
+  const desk = makeHeldSword();
   ctx.scene.add(desk);
-  M.showHeld = (c, on) => { const h = held.get(c); if (h) h.visible = on; };
+  M.showHeld = (c, on) => { const h = held.get(c); if (h) h.sword.visible = on; };
 
   // 검술 교관 부엉이: 정면 4 m 그루터기 위
   const owlG = new THREE.Group();
@@ -164,7 +173,7 @@ export function makeMiniGames(ctx) {
     M.abort();
     ctx.panel.hide();
     group.visible = false; bubble.mesh.visible = false;
-    for (const h of held.values()) h.visible = false;
+    for (const h of held.values()) h.sword.visible = false;
     desk.visible = false;
     M.on = false;
   };
@@ -284,15 +293,16 @@ export function makeMiniGames(ctx) {
     const tau = (now - f.tThrow) / 1000;
     return out.copy(f.S).addScaledVector(f.Vel, tau).addScaledVector(f.g, 0.5 * tau * tau);
   };
-  // 칼날: 손에서 앞으로 0.1 m ~ 칼끝 (group 좌표)
+  // 칼날: 손바닥(쥐는 자리)에서 칼날 방향으로 0.1 m ~ 칼끝 (group 좌표). 손에 든 검 모델과 같은 자리
   const blades = []; // { key, base, tip, ctrl }
   function readBlades() {
     blades.length = 0;
     if (ctx.game.mode === 'vr') {
-      for (const c of ctx.controllers) {
-        if (!c.visible) continue;
-        const o = new THREE.Vector3().setFromMatrixPosition(c.matrixWorld);
-        const d = FWD.clone().transformDirection(c.matrixWorld);
+      for (const [c, h] of held) {
+        if (!c.visible || !h.grip.visible) continue; // 손 추적이거나 쥐는 자리를 못 잡은 프레임
+        const m = h.grip.matrixWorld;
+        const o = new THREE.Vector3().setFromMatrixPosition(m);
+        const d = FWD.clone().transformDirection(m);
         blades.push({ key: c, ctrl: c, base: group.worldToLocal(o.clone().addScaledVector(d, 0.1)), tip: group.worldToLocal(o.addScaledVector(d, SWORD_LEN)) });
       }
     } else if (desk.visible) {
@@ -429,8 +439,10 @@ export function makeMiniGames(ctx) {
     if (!rc) return;
     const base = new THREE.Vector3(0.17, -0.22, -0.42).applyMatrix4(ctx.camera.matrixWorld);
     const aim = rc.ray.origin.clone().addScaledVector(rc.ray.direction, ARRIVE.length());
-    desk.position.copy(base);
-    desk.quaternion.setFromUnitVectors(FWD, aim.sub(base).normalize());
+    const dir = aim.sub(base).normalize();
+    // 손이 날밑 바로 아래를 쥐어 손잡이가 길게 뒤로 나오니, 화면에 너무 크게 보이지 않게 손을 0.12 m 앞으로
+    desk.position.copy(base).addScaledVector(dir, 0.12);
+    desk.quaternion.setFromUnitVectors(FWD, dir);
   }
 
   let last = 0;
