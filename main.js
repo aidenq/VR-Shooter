@@ -7,6 +7,7 @@ import {
 } from './art.js';
 import { loadModels } from './models.js';
 import { makeShootables } from './props.js';
+import { makeMiniGames, SWORD_LEN } from './minigames.js';
 
 // 더빙 대사. 음성 파일을 demo/audio/ 에 넣으면 재생되고, 파일이 없으면 글자만 뜬다.
 // '안내'는 HUD 자막, '부엉 교관'은 부엉이 옆 말풍선으로 나온다.
@@ -68,8 +69,9 @@ const MONSTERS = [
   { k: 'mushroom', word: '버섯' },
   { k: 'ghost', word: '유령' },
 ];
+// boothOpen: 부스 체험 모드에서만 열리는 놀이 무기 (12/8, 검 "박자 베기", minigames.js). 실험(본 세션)에서는 잠겨 있다.
 const WEAPONS = [
-  { label: '검', icon: 'sword', locked: true },
+  { label: '검', icon: 'sword', locked: true, boothOpen: true },
   { label: '석궁', icon: 'bow', locked: true },
   { label: '지팡이', icon: 'staff', locked: true },
   { label: '총', icon: 'gun', locked: false },
@@ -235,7 +237,7 @@ const anchor = { pos: DESK_EYE.clone(), yaw: 0 };
 function anchorAll() {
   const h = headPose();
   anchor.pos.copy(h.pos); anchor.yaw = h.yaw;
-  for (const g of [field, armory.group, hud.group, concept.group]) { g.position.copy(h.pos); g.rotation.set(0, h.yaw, 0); }
+  for (const g of [field, armory.group, hud.group, concept.group, mini.group]) { g.position.copy(h.pos); g.rotation.set(0, h.yaw, 0); }
   decor.position.set(h.pos.x, 0, h.pos.z);
   decor.rotation.set(0, h.yaw, 0);
   buildMarkers();
@@ -265,15 +267,22 @@ const armory = { group: new THREE.Group(), items: [], hits: [], title: null, cho
     slot.position.copy(home);
     slot.rotation.y = -az * DEG;
     const pivot = new THREE.Group();
-    const model = makeDisplayWeapon(w.icon);
-    model.scale.setScalar(0.82);
-    if (w.locked) dimModel(model, 0.3);
-    pivot.add(model);
-    const pad = makePedestal(w.locked); pad.position.y = -0.42;
-    const label = makeWeaponLabel(w.label, w.locked); label.position.y = -0.56;
+    // 잠긴 모습과 열린 모습. 부스에서만 열리는 무기(boothOpen)는 둘 다 만들어 두고 resetArmory에서 고른다
+    const look = (locked) => {
+      const model = makeDisplayWeapon(w.icon);
+      model.scale.setScalar(0.82);
+      if (locked) dimModel(model, 0.3);
+      const pad = makePedestal(locked); pad.position.y = -0.42;
+      const label = makeWeaponLabel(w.label, locked); label.position.y = -0.56;
+      pivot.add(model); slot.add(pad, label);
+      return { model, pad, label };
+    };
+    const looks = { [w.locked]: look(w.locked) };
+    if (w.boothOpen) looks.false = look(false);
     const hit = new THREE.Mesh(new THREE.SphereGeometry(0.36, 12, 8), hitMat);
-    slot.add(pivot, pad, label, hit);
-    const it = { ...w, slot, pivot, pad, label, hit, home, yaw: -az * DEG, hover: 0, phase: i * 1.3, shakeT: -1e9 };
+    slot.add(pivot, hit);
+    const { pad, label } = looks[w.locked];
+    const it = { ...w, baseLocked: w.locked, looks, slot, pivot, pad, label, hit, home, yaw: -az * DEG, hover: 0, phase: i * 1.3, shakeT: -1e9 };
     hit.userData.weapon = it;
     armory.items.push(it);
     armory.hits.push(hit);
@@ -286,6 +295,10 @@ const armory = { group: new THREE.Group(), items: [], hits: [], title: null, cho
 function resetArmory() {
   armory.chosen = null; armory.hover = null;
   for (const it of armory.items) {
+    // 부스 체험 모드에서는 검이 열린다 (놀이용)
+    it.locked = it.baseLocked && !(game.booth && it.boothOpen);
+    for (const [k, v] of Object.entries(it.looks)) { const on = k === String(it.locked); v.model.visible = v.pad.visible = v.label.visible = on; }
+    it.pad = it.looks[it.locked].pad; it.label = it.looks[it.locked].label;
     it.slot.position.copy(it.home); it.slot.rotation.y = it.yaw;
     it.pivot.scale.setScalar(1); it.hover = 0; it.shakeT = -1e9;
     it.label.material.opacity = 1; it.label.visible = true; it.pad.visible = true;
@@ -824,7 +837,7 @@ function owlSay(speaker, text, ms) {
 }
 function owlQuiet() { owl.bubble.mesh.visible = false; owl.talkUntil = 0; }
 function updateOwl(now) {
-  const want = game.gunEquipped && OWL_PHASES.includes(game.phase);
+  const want = game.gunEquipped && game.weapon === 'gun' && OWL_PHASES.includes(game.phase);
   if (want && !owl.shown) {
     owl.shown = true; owl.appearT = now;
     placeOwl();
@@ -1149,11 +1162,17 @@ function updateRays(now) {
   if (game.mode === 'vr') {
     for (const c of controllers) {
       if (!c.visible) continue;
-      // 무기를 고르기 전에는 빈손: 총 없이 조준선만 손에서 나간다
-      c.userData.gun.visible = game.gunEquipped;
-      const start = game.gunEquipped ? MUZZLE : 0;
+      // 무기를 고르기 전에는 빈손: 총 없이 조준선만 손에서 나간다. 부스 놀이에서는 검을 들고, 조준선은 칼끝에서 나간다
+      const wpn = game.gunEquipped ? game.weapon : null;
+      c.userData.gun.visible = wpn === 'gun';
+      mini.showHeld(c, wpn === 'sword');
+      const start = wpn === 'gun' ? MUZZLE : wpn === 'sword' ? SWORD_LEN : 0;
       c.userData.line.position.z = -start;
-      const res = castScene(controllerRay(c));
+      let res = castScene(controllerRay(c));
+      // 검을 휘두르는 동안에는 조준선을 감춘다
+      const hide = mini.hideRay();
+      c.userData.line.visible = !hide;
+      if (hide) res = null;
       c.userData.line.scale.z = Math.max(0.01, (res ? res.dist : 12) - start);
       if (res && res.kind === 'weapon') weapon = res.item;
       const ret = c.userData.reticle;
@@ -1199,13 +1218,14 @@ function setNdc(e) {
 cvs.addEventListener('pointerdown', (e) => {
   if (game.mode !== 'desktop') return;
   initAudio();
-  mouse.down = { x: e.clientX, y: e.clientY, drag: false };
+  // 부스 놀이(검)를 하는 동안에는 드래그로 둘러보지 않는다 (마우스를 움직이면 검을 휘두른다)
+  mouse.down = { x: e.clientX, y: e.clientY, drag: false, mini: game.phase === 'mini' };
   cvs.setPointerCapture(e.pointerId);
 });
 cvs.addEventListener('pointermove', (e) => {
   setNdc(e);
   const d = mouse.down;
-  if (!d || game.mode !== 'desktop') return;
+  if (!d || game.mode !== 'desktop' || d.mini) return;
   if (!d.drag && Math.hypot(e.clientX - d.x, e.clientY - d.y) > 5) d.drag = true;
   if (d.drag) {
     mouse.yaw += e.movementX * 0.25 * DEG;
@@ -1218,6 +1238,7 @@ cvs.addEventListener('pointerup', (e) => {
   if (!d || d.drag || game.mode !== 'desktop') return;
   setNdc(e);
   raycaster.setFromCamera(mouse.ndc, camera);
+  if (d.mini) return;
   onShoot(raycaster, null);
 });
 cvs.addEventListener('pointerleave', () => { mouse.inside = false; });
@@ -1251,6 +1272,8 @@ function onShoot(rc, ctrl) {
     if (res && res.kind === 'weapon') chooseWeapon(res.item, ctrl);
     return;
   }
+  // 부스 놀이(검): 총이 없다. 방아쇠는 안내판·결과판 버튼에만 쓴다 (위)
+  if (mini.active()) return;
   if (game.phase === 'play' && game.T) {
     const T = game.T;
     if (T.state === 'read') {
@@ -1303,10 +1326,13 @@ function onConfirm() {
 // ============================================================
 const game = {
   mode: null,      // 'vr' | 'desktop' | null
-  phase: 'idle',   // idle | starting | weapon | choosing | intro | play | clear | survey | final | done | paused
+  // phase: idle | starting | weapon | choosing | intro | play | clear | survey | final | done | paused
+  //        부스 놀이(검): miniIntro(안내판) | mini(하는 중) | miniDone(결과판)
+  phase: 'idle',
   rounds: [], ri: 0, R: null, T: null, nextTrialAt: 0,
   sessionId: '', fb: null, lastCmd: '', startFrames: 0, xrSession: null, pausedFrom: null,
-  gunEquipped: false, subtitle: null, reanchor: 0, hudNoticeUntil: 0, nextIti: 0,
+  gunEquipped: false, weapon: 'gun', // gunEquipped = 무기를 손에 쥐고 훈련장에 있음, weapon = 'gun' | 'sword'(부스 놀이)
+  subtitle: null, reanchor: 0, hudNoticeUntil: 0, nextIti: 0,
   booth: false, boothCond: 'A', boothRt: { A: [], B: [], C: [] }, // 부스 체험 모드
 };
 let log = { trials: [], rounds: [], prefs: null };
@@ -1366,6 +1392,8 @@ function startSession(mode, booth = false) {
   game.ri = 0;
   game.lastCmd = '';
   game.gunEquipped = false;
+  game.weapon = 'gun';
+  mini.stop();
   game.subtitle = null;
   timers.length = 0;
   // 보상 상태 (경험치·레벨·별·리볼버 강화)
@@ -1401,13 +1429,17 @@ function chooseWeapon(it, ctrl) {
     it.shakeT = now;
     beep(180, 0.14, 'square', 0.05);
     haptic(ctrl, 0.5, 120);
-    armory.title.draw('무기를 고르세요', '아직 잠긴 무기예요. 총을 골라 보세요.', true);
+    armory.title.draw('무기를 고르세요', game.booth ? '아직 잠긴 무기예요. 다른 무기를 골라 보세요.' : '아직 잠긴 무기예요. 총을 골라 보세요.', true);
     after(2200, () => { if (game.phase === 'weapon') armory.title.draw('무기를 고르세요', weaponHint()); });
     return;
   }
   game.phase = 'choosing';
   armory.chosen = it; armory.t0 = now;
-  armory.title.draw('마법 리볼버', '룬이 새겨진 총을 손에 넣었습니다');
+  const TITLES = {
+    gun: ['마법 리볼버', '룬이 새겨진 총을 손에 넣었습니다'],
+    sword: ['훈련용 검', '교관과 박자 베기 훈련을 합니다'],
+  };
+  armory.title.draw(...TITLES[it.icon]);
   chime([784, 1047, 1568], 0.08, 0.1, 0.45);
   haptic(ctrl, 1.0, 160);
   // 고른 무기 연출 → 더빙(지금은 자막) → 암전 → 훈련장
@@ -1418,12 +1450,13 @@ function chooseWeapon(it, ctrl) {
       after(560, () => {
         armory.group.visible = false;
         decor.visible = true;
-        markerGroup.visible = true;
+        markerGroup.visible = it.icon !== 'sword'; // 검 놀이에는 표적 자리 표시가 필요 없다
+        game.weapon = it.icon;
         game.gunEquipped = true; // 훈련장은 세션을 시작할 때 잡은 정면 그대로 (총을 집으려고 돌아본 방향이 아님)
         fadeTo(0, 700);
         musicStart();
-        haptic(null, 0.6, 80); // 손에 총이 쥐어지는 느낌
-        after(350, showIntro);
+        haptic(null, 0.6, 80); // 손에 무기가 쥐어지는 느낌
+        after(350, it.icon === 'gun' ? showIntro : () => mini.start());
       });
     });
   });
@@ -1794,7 +1827,7 @@ function finish(allDone) {
 // 일시정지: 진행 중이던 시행은 paused=1로 기록에서 빼고, 계속하면 새 목표부터 시작한다
 function togglePause() {
   if (game.phase === 'paused') { resumeGame(); return; }
-  if (!['weapon', 'intro', 'play', 'clear', 'survey', 'final'].includes(game.phase)) return;
+  if (!['weapon', 'intro', 'play', 'clear', 'survey', 'final', 'miniIntro', 'mini', 'miniDone'].includes(game.phase)) return;
   const from = { phase: game.phase, spec: panel.mesh.visible ? panel.spec : null };
   if (game.phase === 'play') {
     if (game.T) logTrial(game.T, false, true);
@@ -1802,15 +1835,18 @@ function togglePause() {
     clearTargets();
     hud.group.visible = false;
   }
+  if (game.phase === 'mini') mini.abort(); // 하던 놀이는 접고, 계속하면 안내판부터
   from.t = performance.now();
   game.pausedFrom = from;
   game.phase = 'paused';
   panel.show({
     followHead: true, // 일시정지 메뉴만 지금 보고 있는 쪽에 뜬다
     title: '일시정지',
-    lines: from.phase === 'play' ? ['계속하면 새 목표부터 시작합니다.'] : ['계속하면 하던 화면으로 돌아갑니다.'],
+    lines: from.phase === 'play' ? ['계속하면 새 목표부터 시작합니다.'] : from.phase === 'mini' ? ['계속하면 처음부터 다시 합니다.'] : ['계속하면 하던 화면으로 돌아갑니다.'],
     buttons: [
       { label: '계속하기', onClick: resumeGame },
+      // 부스 놀이(검) 중이면 무기 고르기로 (정면은 그대로)
+      ...(mini.active() ? [{ label: '무기 바꾸기', onClick: backToArmory }] : []),
       // 부스: 다음 사람이 헤드셋을 쓰면 그 사람의 정면으로 다시 잡고 무기 고르기부터
       ...(game.booth ? [{ label: '다음 사람', onClick: () => { hush(); panel.hide(); startSession(game.mode, true); } }] : []),
       { label: game.mode === 'vr' ? 'VR 나가기' : '그만하기', onClick: abortToMenu },
@@ -1827,6 +1863,8 @@ function resumeGame() {
     game.hudNoticeUntil = 0;
     scheduleNextTrial(performance.now() + 400);
     hud.key = '';
+  } else if (from.phase === 'mini') {
+    mini.showIntro();
   } else if (from.spec) {
     panel.show(from.spec);
   } else {
@@ -1844,6 +1882,7 @@ function stopGame() {
   if (game.sessionId && (log.trials.length || log.rounds.length)) saveSession();
   game.phase = 'idle'; game.mode = null; game.T = null; game.R = null;
   game.subtitle = null; game.gunEquipped = false; game.booth = false;
+  mini.stop(); game.weapon = 'gun';
   concept.group.visible = false;
   hush();
   musicStop();
@@ -2039,6 +2078,22 @@ function hudState(now) {
   return st;
 }
 
+// ============================================================
+// 부스 놀이 (12/8): 검 "박자 베기". 부스 체험 모드의 무기 고르는 공간에서만 열린다 (minigames.js)
+// ============================================================
+function backToArmory() { hush(); panel.hide(); startSession(game.mode, true); }
+const mini = makeMiniGames({
+  scene, camera, game, panel, haptic, addFxObj, musicStart, musicStop, pauseKey, beep, sweep, chime, controllers, backToArmory,
+  audio: () => (actx && noiseBuf ? { actx, noise: noiseHit, tone: toneHit } : null),
+  floorY: () => -anchor.pos.y, // 공간 기준(눈 위치)에서 본 바닥 높이
+  deskRay: () => {
+    if (game.mode !== 'desktop' || !mouse.inside) return null;
+    raycaster.setFromCamera(mouse.ndc, camera);
+    return raycaster;
+  },
+});
+for (const c of controllers) mini.attach(c);
+
 function loop() {
   const now = performance.now();
   if (renderer.xr.isPresenting && renderer.xr.updateCamera) renderer.xr.updateCamera(camera);
@@ -2070,9 +2125,10 @@ function loop() {
     hud.group.visible = false;
   }
   if (game.mode === 'vr') pollButtons();
-  concept.group.visible = game.booth && game.gunEquipped && ['intro', 'play', 'paused'].includes(game.phase);
+  concept.group.visible = game.booth && game.gunEquipped && game.weapon === 'gun' && ['intro', 'play', 'paused'].includes(game.phase);
   if (concept.group.visible) drawConceptPanel();
   updateRays(now);
+  mini.update(now);
   updateFx(now);
   updateArmory(now);
   updateOwl(now);
@@ -2239,6 +2295,12 @@ if (location.search.includes('debug')) {
     },
     anchor: () => ({ pos: anchor.pos.toArray(), yaw: anchor.yaw / DEG }),
     pickWeapon: (i) => chooseWeapon(armory.items[i]),
+    armory: () => armory.items.map((it) => ({ label: it.label, locked: it.locked })),
+    // 부스 놀이 (검): 상태·열매·바로 끝내기, 자동 베기(miniObj.debugAuto), 마우스 위치(화면 비율 -1~1)
+    mini: mini.dbg, miniObj: mini,
+    mouseAt: (x, y) => { mouse.ndc.set(x, y); mouse.inside = true; },
+    // 그 세계 좌표를 가리키는 화면 위치 (마우스 ndc)
+    ndcOf: (v) => { const p = v.clone().project(camera); return [p.x, p.y]; },
     owl: () => ({ shown: owl.shown, vis: owl.group.visible, bubble: owl.bubble.mesh.visible, talkLeft: owl.talkUntil - performance.now() }),
     // 모든 몬스터(또는 과녁)를 한 번에 늘어놓아 모양을 확인한다
     showcase(kind = 'monster') {
