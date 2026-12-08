@@ -19,9 +19,7 @@ const FILES = {
   pistol: 'assets/pirate/Weapon_Pistol.gltf',
   // KayKit · Adventurers
   shield: 'assets/kaykit/shield_round.gltf',
-  sword: 'assets/kaykit/sword_1handed.gltf',
-  staff: 'assets/kaykit/staff.gltf',
-  crossbow: 'assets/kaykit/crossbow_2handed.gltf',
+  // (검·지팡이·석궁은 무기 고르는 공간에만 쓰였다. 12/8 밤 그 공간을 빼서 불러오지 않는다)
   // KayKit · Dungeon Remastered
   banner: 'assets/kaykit/banner_shield_yellow.gltf.glb',
   barrel: 'assets/kaykit/barrel_large.gltf.glb',

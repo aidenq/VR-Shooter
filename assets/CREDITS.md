@@ -6,8 +6,8 @@
 | 폴더 | 에셋 | 제작자 | 받은 곳 | 쓰는 곳 |
 |---|---|---|---|---|
 | `monsters/` | Ultimate Monsters (GreenBlob, Demon, Mushnub, Ghost) | Quaternius | quaternius.com (Google Drive) | 몬스터 표적: 슬라임·악마·버섯·유령. 몸통 색을 지령 색으로 바꿔 씀 |
-| `pirate/` | Pirate Kit (Weapon_Pistol) | Quaternius | quaternius.com (Google Drive) | 손에 드는 권총, 무기 고르는 곳의 총. 룬 보석은 직접 붙임 |
-| `kaykit/` | KayKit Adventurers (shield_round, sword_1handed, staff, crossbow_2handed) | Kay Lousberg | github.com/KayKit-Game-Assets | 문양 과녁의 방패, 무기 고르는 곳의 검·지팡이·석궁 |
+| `pirate/` | Pirate Kit (Weapon_Pistol) | Quaternius | quaternius.com (Google Drive) | 손에 드는 권총. 룬 보석은 직접 붙임 |
+| `kaykit/` | KayKit Adventurers (shield_round, sword_1handed, staff, crossbow_2handed) | Kay Lousberg | github.com/KayKit-Game-Assets | 문양 과녁의 방패 (검·지팡이·석궁은 무기 고르는 곳에 썼는데, 12/8 그 단계를 빼서 지금은 안 씀) |
 | `kaykit/` | KayKit Dungeon Remastered (banner_shield_yellow, barrel_large, barrel_small_stack, crates_stacked, sword_shield) | Kay Lousberg | github.com/KayKit-Game-Assets | 횃불 기둥 깃발, 훈련장 소품 |
 | `nature/` | Stylized Nature MegaKit (나무 5종, 바위 3종, 풀 3종, 꽃·덤불·고사리·풀잎) | Quaternius | quaternius.itch.io/stylized-nature-megakit | 훈련장 옆과 뒤의 배경 |
 
