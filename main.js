@@ -1316,9 +1316,20 @@ function fireHeld() {
   }
   return fired;
 }
+// 서바이벌 플레이 시간: 메뉴의 분 칸 (기본 2분, 0.5–10분). 실험 설정과 따로 이 기기에 저장한다.
+function svSeconds() {
+  const v = parseFloat($('f_svMin').value);
+  return Math.round((Number.isFinite(v) ? Math.max(0.5, Math.min(10, v)) : 2) * 60);
+}
+{
+  const saved = parseFloat(lsGet('hudsurv.min'));
+  $('f_svMin').value = Number.isFinite(saved) ? saved : 2;
+  $('f_svMin').addEventListener('change', () => { $('f_svMin').value = svSeconds() / 60; lsSet('hudsurv.min', String(svSeconds() / 60)); });
+}
 const sv = createSurvivor({
   renderer, scene, camera, panel,
   S: () => S,
+  svSeconds, // 서바이벌 플레이 시간 (초)
   phase: () => game.phase,
   setPhase: (p) => { game.phase = p; },
   after, addFxObj, hush,

@@ -1,7 +1,7 @@
 // ============================================================
-// 3분 서바이벌 (부스 놀이, 12/9). 실험·부스 체험과 따로 도는 모드이고 기록을 남기지 않는다.
+// 서바이벌 (부스 놀이, 12/9, 처음 이름은 3분 서바이벌). 실험·부스 체험과 따로 도는 모드이고 기록을 남기지 않는다.
 // 제자리에 서서 360° 사방에서 다가오는 몬스터를 돌아보며 쏜다. 몬스터가 1 m 안까지 오면 생명이 하나 준다.
-// 생명 10개를 다 잃거나 3분이 지나면 끝나고, 처치 수가 점수다. 처치하면 경험치가 쌓이고, 레벨이 오르면
+// 생명 10개를 다 잃거나 정한 시간(메뉴의 분, 기본 2분)이 지나면 끝나고, 처치 수가 점수다. 처치하면 경험치가 쌓이고, 레벨이 오르면
 // 강화 카드 셋 중 하나를 쏴서 고른다 (고르는 동안 시간이 멈춘다).
 // 퀘스트 창(HUD)은 실험 결과에서 눈이 가장 편했던 초점 거리(S.focal, 1.4 m)에 두고, 몸을 돌리면 천천히 따라온다.
 // ============================================================
@@ -15,7 +15,9 @@ import {
   drawHearts, drawTimer, drawKills, drawRadar, drawLevel, drawUps, drawNotice, drawCard, drawBanner,
 } from './survivorHud.js';
 
-export const SV_DURATION = 180; // 초
+export const SV_BASE = 180; // 난이도 곡선을 만든 기준 길이 (초). 플레이 시간이 다르면 등장 시각·무리 시각을 비율로 줄이거나 늘린다
+// 플레이 시간 (초) → "2분", "1분 30초"
+export const durText = (sec) => `${Math.floor(sec / 60) ? `${Math.floor(sec / 60)}분` : ''}${sec % 60 ? ` ${sec % 60}초` : ''}`.trim();
 export const SV_HEARTS = 10;
 const REACH = 1.0;       // 이 수평 거리(m)까지 오면 생명이 준다
 const SPAWN_R = [8, 9.5]; // 나타나는 거리 (m)
@@ -207,9 +209,11 @@ export function createSurvivor(ctx) {
   let st = null;
   const enemies = [];
   function fresh() {
+    const dur = ctx.svSeconds();
     return {
       t: 0, hearts: SV_HEARTS, kills: 0, xp: 0, lv: 1, pendingLv: 0, up: {}, spawnAt: 0.6,
-      swarms: [40, 85, 130, 165], swarmN: [7, 9, 11, 13], notice: null, lastNow: 0,
+      dur, f: dur / SV_BASE, // 이번 판 길이 (초)와 기준 대비 비율
+      swarms: [40, 85, 130, 165].map((x) => x * dur / SV_BASE), swarmN: [7, 9, 11, 13], notice: null, lastNow: 0,
       radarAt: 0, cards: null, hurtT: -1e9, lastAuto: 0, owlAt: 0, orbAng: 0,
       over: false, killsByKind: { slime: 0, demon: 0, ghost: 0, mushroom: 0 },
     };
@@ -224,8 +228,9 @@ export function createSurvivor(ctx) {
 
   // ---------------- 나타나기 ----------------
   function pickKind() {
-    const ok = KIND_KEYS.filter((k) => st.t >= KINDS[k].from);
-    const ws = ok.map((k) => KINDS[k].w * (k === 'slime' ? Math.max(0.35, 1 - st.t / 240) : Math.min(1, (st.t - KINDS[k].from) / 40 + 0.3)));
+    const tt = st.t / st.f; // 기준 길이(3분)로 환산한 시각: 2분 판이면 등장 순서가 그만큼 빨리 온다
+    const ok = KIND_KEYS.filter((k) => tt >= KINDS[k].from);
+    const ws = ok.map((k) => KINDS[k].w * (k === 'slime' ? Math.max(0.35, 1 - tt / 240) : Math.min(1, (tt - KINDS[k].from) / 40 + 0.3)));
     let r = Math.random() * ws.reduce((a, b) => a + b, 0);
     for (let i = 0; i < ok.length; i++) { r -= ws[i]; if (r <= 0) return ok[i]; }
     return ok[0];
@@ -241,7 +246,7 @@ export function createSurvivor(ctx) {
     e.inner.scale.setScalar(0.001);
     Object.assign(e, {
       hp: K.hp, maxHp: K.hp, baseY, born: st.t, dying: false, phase: Math.random() * Math.PI * 2,
-      speed: K.speed * (1 + 0.35 * st.t / SV_DURATION) * (0.9 + Math.random() * 0.2),
+      speed: K.speed * (1 + 0.35 * st.t / st.dur) * (0.9 + Math.random() * 0.2),
       squashT: -1e9, orbHitAt: -1e9, push: V(), r: fit.r, warned: false,
     });
     e.g.lookAt(h.pos.x, baseY, h.pos.z);
@@ -252,7 +257,7 @@ export function createSurvivor(ctx) {
   }
   function spawnTick() {
     if (st.t < st.spawnAt) return;
-    const k = st.t / SV_DURATION;
+    const k = st.t / st.dur;
     const interval = 1.55 - 1.2 * Math.pow(Math.min(1, k), 0.85); // 1.55초 → 0.35초
     st.spawnAt = st.t + interval * (0.75 + Math.random() * 0.5);
     spawn(pickKind(), Math.random() * Math.PI * 2);
@@ -365,13 +370,13 @@ export function createSurvivor(ctx) {
     root.visible = true;
     hud.visible = false;
     ctx.owlSay('사방에서 몬스터가 몰려와! 돌아보며 다 쓸어 버려!', 4200);
-    const best = loadBest()[0];
+    const best = todayBest(ctx.svSeconds())[0];
     panel.show({
       kicker: '부스 놀이 · 기록 안 남김',
-      title: '3분 서바이벌',
+      title: `${durText(ctx.svSeconds())} 서바이벌`,
       lines: [
         '사방에서 몬스터가 다가온다. 돌아보며 쏴라!',
-        `몬스터 ${SV_HEARTS}마리가 닿으면 끝 · 3분 버티면 생존`,
+        `몬스터 ${SV_HEARTS}마리가 닿으면 끝 · ${durText(ctx.svSeconds())} 버티면 생존`,
         '레벨이 오르면 강화 카드를 하나 쏴서 고른다',
         `퀘스트 창은 눈이 가장 편했던 초점 거리 ${ctx.S().focal} m에`,
       ],
@@ -392,7 +397,7 @@ export function createSurvivor(ctx) {
     st.lastNow = performance.now();
     ctx.setPhase('play');
     ctx.sfx.chime([523, 784, 1047], 0.09, 0.08, 0.3);
-    notice('3분 버텨라!', '#ffd27a', 2);
+    notice(`${durText(st.dur)} 버텨라!`, '#ffd27a', 2);
   }
   function update(now) {
     if (!st) return;
@@ -400,7 +405,7 @@ export function createSurvivor(ctx) {
     st.lastNow = now;
     if (st.over) return;
     st.t += dt;
-    if (st.t >= SV_DURATION) { end(true); return; }
+    if (st.t >= st.dur) { end(true); return; }
     spawnTick();
     swarmTick();
     const h = head();
@@ -609,12 +614,17 @@ export function createSurvivor(ctx) {
   function loadBest() {
     try { return JSON.parse(localStorage.getItem(BEST_KEY) || '[]'); } catch { return []; }
   }
-  function saveBest(rec) {
+  // 오늘, 같은 플레이 시간으로 한 기록만 (많이 잡은 순)
+  function todayBest(dur) {
     const today = new Date().toDateString();
-    const list = loadBest().filter((r) => r.day === today);
+    return loadBest().filter((r) => r.day === today && (r.dur || SV_BASE) === dur).sort((a, b) => b.kills - a.kills || b.t - a.t);
+  }
+  function saveBest(rec) {
+    const list = todayBest(rec.dur);
     list.push(rec);
     list.sort((a, b) => b.kills - a.kills || b.t - a.t);
-    try { localStorage.setItem(BEST_KEY, JSON.stringify(list.slice(0, 20))); } catch { /* 저장 불가 */ }
+    const others = loadBest().filter((r) => !list.includes(r) && !(r.day === rec.day && (r.dur || SV_BASE) === rec.dur));
+    try { localStorage.setItem(BEST_KEY, JSON.stringify([...list.slice(0, 20), ...others.slice(0, 40)])); } catch { /* 저장 불가 */ }
     return { rank: list.indexOf(rec) + 1, best: list[0], n: list.length };
   }
   function end(survived) {
@@ -630,7 +640,7 @@ export function createSurvivor(ctx) {
     ctx.setPhase('svdone');
     if (survived) ctx.sfx.chime([659, 880, 1175, 1568], 0.12, 0.1, 0.4);
     else { ctx.sfx.sweep('sawtooth', 400, 80, 0.9, 0.08); ctx.sfx.haptic(null, 1, 300); }
-    const rec = { kills: st.kills, t: Math.round(Math.min(st.t, SV_DURATION)), lv: st.lv, survived, day: new Date().toDateString() };
+    const rec = { kills: st.kills, t: Math.round(Math.min(st.t, st.dur)), dur: st.dur, lv: st.lv, survived, day: new Date().toDateString() };
     const { rank, best, n } = saveBest(rec);
     const sec = rec.t, mmss = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
     ctx.after(survived ? 300 : 900, () => {
@@ -638,7 +648,7 @@ export function createSurvivor(ctx) {
       panel.show({
         followHead: true,
         glow: survived && rank === 1,
-        kicker: survived ? '3분 생존 성공!' : `쓰러졌다… ${mmss} 버팀`,
+        kicker: survived ? `${durText(st.dur)} 생존 성공!` : `쓰러졌다… ${mmss} 버팀`,
         title: `처치 ${rec.kills}마리`,
         lines: [rank === 1 && n > 1 ? '오늘 최고 기록!' : `오늘 ${n}명 중 ${rank}위`],
         stats: [
@@ -661,7 +671,7 @@ export function createSurvivor(ctx) {
   function drawHUD(h, now) {
     const flash = now - st.hurtT < 450;
     paint('hearts', `${st.hearts}|${flash}`, (c, W, H) => drawHearts(c, W, H, st.hearts, SV_HEARTS, flash));
-    const left = Math.max(0, Math.ceil(SV_DURATION - st.t));
+    const left = Math.max(0, Math.ceil(st.dur - st.t));
     paint('timer', left, (c, W, H) => drawTimer(c, W, H, left, left <= 10));
     paint('kills', st.kills, (c, W, H) => drawKills(c, W, H, st.kills));
     const need = xpNeed(st.lv), k = Math.min(1, st.xp / need);
