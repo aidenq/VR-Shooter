@@ -7,6 +7,7 @@ import {
 } from './art.js';
 import { loadModels } from './models.js';
 import { makeShootables } from './props.js';
+import { createSurvivor } from './survivor.js';
 
 // 더빙 대사. 음성 파일을 demo/audio/ 에 넣으면 재생되고, 파일이 없으면 글자만 뜬다.
 // '안내'는 HUD 자막, '부엉 교관'은 부엉이 옆 말풍선으로 나온다.
@@ -670,7 +671,7 @@ const panel = (() => {
     p.draw();
     if (!mesh.visible) p.t0 = performance.now(); // 새로 나타날 때만 살짝 커지며 등장
     mesh.visible = true;
-    placePanel(spec.followHead);
+    placePanel(spec.followHead, spec.dist);
   };
   p.hide = () => { mesh.visible = false; p.spec = null; p.rects = []; };
   p.draw = () => { drawPanel(ctx, W, H, p.spec, p.rects, p.hover); tex.needsUpdate = true; };
@@ -703,9 +704,10 @@ const panel = (() => {
 })();
 
 // 안내판은 공간 정면에 둔다. 일시정지 메뉴만 그때 보고 있는 쪽에 띄운다.
-function placePanel(followHead = false) {
+// dist: 서바이벌의 레벨 업 카드는 퀘스트 창과 같은 초점 거리에 띄운다
+function placePanel(followHead = false, dist = 1.5) {
   const h = followHead ? headPose() : anchor;
-  const d = 1.5;
+  const d = dist;
   panel.mesh.position.set(h.pos.x - Math.sin(h.yaw) * d, h.pos.y - 0.05, h.pos.z - Math.cos(h.yaw) * d);
   panel.mesh.rotation.set(0, h.yaw, 0);
   panel.mesh.updateMatrixWorld(true);
@@ -1058,6 +1060,12 @@ function castScene(rc) {
     const o = rc.intersectObject(owl.hit, false)[0];
     if (o) return { kind: 'owl', dist: o.distance, point: o.point };
   }
+  // 서바이벌: 몬스터 (소품이 더 가까우면 소품이 막는다)
+  if (game.surv) {
+    const e = sv.cast(rc), p = shootables.cast(rc, false);
+    if (e && (!p || e.dist <= p.dist)) return e;
+    return p ? { kind: 'prop', dist: p.dist, point: p.point } : null;
+  }
   const t = rc.intersectObjects(colliders, false)[0];
   const p = shootables.cast(rc, false); // 통·상자·깃발 (정면 밖이라 표적과 겹치지 않음)
   if (t && (!p || t.distance <= p.dist)) return { kind: 'target', dist: t.distance, point: t.point, obj: t.object.userData.target };
@@ -1083,8 +1091,9 @@ for (let i = 0; i < 2; i++) {
   c.userData = { line, reticle, gun, src: null, prevBtn: false, prevPause: false, stickArmed: true };
   c.visible = false;
   c.addEventListener('connected', (e) => { c.userData.src = e.data; c.visible = !e.data.hand; });
-  c.addEventListener('disconnected', () => { c.userData.src = null; c.visible = false; reticle.visible = false; });
-  c.addEventListener('selectstart', () => { if (c.visible) onShoot(controllerRay(c), c); });
+  c.addEventListener('disconnected', () => { c.userData.src = null; c.visible = false; reticle.visible = false; c.userData.holding = false; });
+  c.addEventListener('selectstart', () => { c.userData.holding = true; if (c.visible) onShoot(controllerRay(c), c); });
+  c.addEventListener('selectend', () => { c.userData.holding = false; }); // 서바이벌 연사 강화: 누르고 있는 동안
   scene.add(c);
   controllers.push(c);
 }
@@ -1133,7 +1142,7 @@ function updateRays(now) {
       if (res) {
         ret.position.copy(res.point);
         ret.scale.setScalar(Math.max(0.012, res.dist * 0.03));
-        ret.material.color.set(res.kind === 'target' ? 0xffffff : res.kind === 'prop' ? 0xffc890 : 0xffd98a);
+        ret.material.color.set(res.kind === 'target' || res.kind === 'enemy' ? 0xffffff : res.kind === 'prop' ? 0xffc890 : 0xffd98a);
       }
       if (res && res.kind === 'panel') hover = panel.pick(res.uv);
       // 가리키는 버튼이 바뀌면 살짝 진동
@@ -1166,7 +1175,7 @@ function setNdc(e) {
 cvs.addEventListener('pointerdown', (e) => {
   if (game.mode !== 'desktop') return;
   initAudio();
-  mouse.down = { x: e.clientX, y: e.clientY, drag: false };
+  mouse.down = { x: e.clientX, y: e.clientY, drag: false, t: performance.now(), auto: false };
   cvs.setPointerCapture(e.pointerId);
 });
 cvs.addEventListener('pointermove', (e) => {
@@ -1182,7 +1191,7 @@ cvs.addEventListener('pointermove', (e) => {
 cvs.addEventListener('pointerup', (e) => {
   const d = mouse.down;
   mouse.down = null;
-  if (!d || d.drag || game.mode !== 'desktop') return;
+  if (!d || d.drag || d.auto || game.mode !== 'desktop') return; // 연사로 이미 쐈으면 뗄 때 또 쏘지 않는다
   setNdc(e);
   raycaster.setFromCamera(mouse.ndc, camera);
   onShoot(raycaster, null);
@@ -1214,6 +1223,7 @@ function onShoot(rc, ctrl) {
   if (!game.mode) return;
   const res = castScene(rc);
   if (res && res.kind === 'panel') { haptic(ctrl, 0.3, 25); panel.click(panel.pick(res.uv)); return; }
+  if (game.surv && game.phase === 'play') { sv.shoot(rc, ctrl, res); return; }
   if (game.phase === 'play' && game.T) {
     const T = game.T;
     if (T.state === 'read') {
@@ -1243,7 +1253,7 @@ function fireGun(rc, ctrl, res) {
   const from = ctrl ? rc.ray.origin.clone().addScaledVector(dir, MUZZLE)
     : new THREE.Vector3(0.12, -0.14, -0.35).applyMatrix4(camera.matrixWorld); // 브라우저: 화면 오른쪽 아래에서
   const w = shootables.cast(rc, true);
-  const tgt = res && res.kind === 'target' ? res : null;
+  const tgt = res && (res.kind === 'target' || res.kind === 'enemy') ? res : null;
   let end = null, onWorld = null;
   if (tgt && (!w || tgt.dist <= w.dist)) end = tgt.point.clone();
   else if (w) { end = w.point.clone(); onWorld = w; } else end = rc.ray.origin.clone().addScaledVector(dir, 60);
@@ -1273,8 +1283,53 @@ const game = {
   sessionId: '', fb: null, lastCmd: '', startFrames: 0, xrSession: null, pausedFrom: null,
   gunEquipped: false, subtitle: null, reanchor: 0, hudNoticeUntil: 0, nextIti: 0,
   booth: false, boothCond: 'A', boothRt: { A: [], B: [], C: [] }, // 부스 체험 모드
+  surv: false, // 3분 서바이벌 (부스 놀이, survivor.js)
 };
 let log = { trials: [], rounds: [], prefs: null };
+
+// 3분 서바이벌 (부스 놀이, 12/9): survivor.js. 실험·부스 체험과 따로 돌고 기록을 남기지 않는다.
+// 맞은 자리의 소리: 멀수록 작고, 왼쪽·오른쪽은 그 방향에서 (뒤에서 다가오는 몬스터를 소리로 알게)
+function spatial(pos) {
+  camera.getWorldPosition(_hp);
+  const vol = Math.min(1, Math.max(0.25, 3 / Math.max(0.1, _hp.distanceTo(pos))));
+  _hr.set(1, 0, 0).applyQuaternion(camera.getWorldQuaternion(_hq));
+  const pan = Math.max(-0.9, Math.min(0.9, _hr.dot(pos.clone().sub(_hp).normalize())));
+  return { vol, pan };
+}
+// 누르고 있는 컨트롤러(브라우저는 마우스)마다 한 발씩 (서바이벌 연사 강화)
+function fireHeld() {
+  let fired = false;
+  if (game.mode === 'vr') {
+    for (const c of controllers) if (c.visible && c.userData.holding) { onShoot(controllerRay(c), c); fired = true; }
+  } else if (game.mode === 'desktop' && mouse.down && !mouse.down.drag && performance.now() - mouse.down.t > 180) {
+    raycaster.setFromCamera(mouse.ndc, camera);
+    onShoot(raycaster, null);
+    mouse.down.auto = true;
+    fired = true;
+  }
+  return fired;
+}
+const sv = createSurvivor({
+  renderer, scene, camera, panel,
+  S: () => S,
+  phase: () => game.phase,
+  setPhase: (p) => { game.phase = p; },
+  after, addFxObj, hush,
+  fireGun: (rc, ctrl, res) => fireGun(rc, ctrl, res),
+  fireHeld,
+  gunColor: () => gunTierColor.getHex(),
+  owlSay: (text, ms) => owlSay(OWL, text, ms),
+  pauseKey: () => pauseKey(), // pauseKey는 아래에서 정의된다
+  nextPerson: () => { hush(); panel.hide(); startSession(game.mode, false, true); },
+  exit: () => abortToMenu(),
+  exitLabel: () => (game.mode === 'vr' ? 'VR 나가기' : '메뉴로'),
+  sfx: {
+    beep, chime, sweep, haptic,
+    hitSfx: (k) => { if (actx && HIT_SFX[k]) HIT_SFX[k](); },
+    toneAt: (pos, type, f0, f1, dur, vol) => { if (!actx) return; const s = spatial(pos); toneHit(type, f0, f1, dur, vol * s.vol, s.pan); },
+    noiseAt: (pos, type, f0, f1, dur, vol) => { if (!actx || !noiseBuf) return; const s = spatial(pos); noiseHit(type, f0, f1, dur, vol * s.vol, s.pan); },
+  },
+});
 
 function stamp() {
   const d = new Date(), p = (n) => String(n).padStart(2, '0');
@@ -1300,9 +1355,12 @@ function planNext(pid, order, cond) {
 
 // booth = 부스 체험 모드: 메뉴의 거리 값만 쓰고, 설정·기록을 이 기기에 저장하지 않는다.
 // 기초 훈련·설문 없이 웨이브가 끝없이 이어지고, HUD는 계속 보인다 (실험 모드의 숨기기 규칙은 끔).
-function startSession(mode, booth = false) {
+function startSession(mode, booth = false, surv = false) {
   game.booth = booth;
-  if (booth) {
+  game.surv = surv;
+  if (surv) {
+    S = { ...readForm(), hideHud: false }; // 메뉴의 초점 거리 값만 쓰고 설정은 저장하지 않는다
+  } else if (booth) {
     S = { ...readForm(), practice: false, hideHud: false, keepCmd: true };
   } else {
     S = readForm();
@@ -1312,7 +1370,12 @@ function startSession(mode, booth = false) {
   game.sessionId = stamp();
   log = { trials: [], rounds: [], prefs: null };
   const rounds = [];
-  if (booth) {
+  if (surv) {
+    game.cond = 'B';
+    game.sessionNo = 0;
+    sv.clear();
+    sv.prepare(); // 몬스터를 미리 만들어 둔다 (검은 화면인 동안)
+  } else if (booth) {
     game.boothCond = 'A';
     game.boothRt = { A: [], B: [], C: [] };
     concept.key = '';
@@ -1345,7 +1408,8 @@ function startSession(mode, booth = false) {
   loadVoices();
   $('menu').hidden = true;
   $('help').hidden = mode !== 'desktop';
-  $('help').innerHTML = HELP_HTML + (booth ? ' · <b>← →</b> 또는 <b>1 2 3</b>: HUD 거리 · 설명판은 오른쪽' : '');
+  $('help').innerHTML = surv ? '드래그: 둘러보기 · <b>클릭</b>: 쏘기 (연사 강화 뒤에는 누르고 있기) · <b>Esc</b>: 일시정지'
+    : HELP_HTML + (booth ? ' · <b>← →</b> 또는 <b>1 2 3</b>: HUD 거리 · 설명판은 오른쪽' : '');
   if (mode === 'desktop') resetDeskCamera();
   game.phase = 'starting';
   game.startFrames = 3; // VR 첫 프레임의 머리 위치를 받은 뒤 안내판을 띄운다
@@ -1359,12 +1423,12 @@ function enterField() {
   hud.group.visible = false;
   setHudDistance(S.focal); // 자막이 뜰 HUD 거리
   decor.visible = true;
-  markerGroup.visible = true;
+  markerGroup.visible = !game.surv; // 서바이벌에는 표적 자리 표시가 없다
   game.gunEquipped = true; // 훈련장은 세션을 시작할 때 잡은 정면
   fadeTo(0, 700);
   musicStart();
   haptic(null, 0.6, 80); // 손에 총이 쥐어지는 느낌
-  after(350, showIntro);
+  after(350, game.surv ? sv.intro : showIntro);
 }
 
 function showIntro() {
@@ -1732,7 +1796,7 @@ function finish(allDone) {
 // 일시정지: 진행 중이던 시행은 paused=1로 기록에서 빼고, 계속하면 새 목표부터 시작한다
 function togglePause() {
   if (game.phase === 'paused') { resumeGame(); return; }
-  if (!['intro', 'play', 'clear', 'survey', 'final'].includes(game.phase)) return;
+  if (!['intro', 'play', 'clear', 'survey', 'final', 'levelup'].includes(game.phase)) return;
   const from = { phase: game.phase, spec: panel.mesh.visible ? panel.spec : null };
   if (game.phase === 'play') {
     if (game.T) logTrial(game.T, false, true);
@@ -1746,21 +1810,28 @@ function togglePause() {
   panel.show({
     followHead: true, // 일시정지 메뉴만 지금 보고 있는 쪽에 뜬다
     title: '일시정지',
-    lines: from.phase === 'play' ? ['계속하면 새 목표부터 시작합니다.'] : ['계속하면 하던 화면으로 돌아갑니다.'],
+    lines: game.surv ? ['몬스터와 시간이 멈춰 있습니다.']
+      : from.phase === 'play' ? ['계속하면 새 목표부터 시작합니다.'] : ['계속하면 하던 화면으로 돌아갑니다.'],
     buttons: [
       { label: '계속하기', onClick: resumeGame },
+      ...(game.surv ? [
+        { label: '다시 하기', onClick: () => { game.pausedFrom = null; sv.start(); } },
+        { label: '다음 사람', onClick: () => { game.pausedFrom = null; hush(); panel.hide(); startSession(game.mode, false, true); } },
+      ] : []),
       // 부스: 다음 사람이 헤드셋을 쓰면 그 사람의 정면으로 다시 잡고 안내판부터
       ...(game.booth ? [{ label: '다음 사람', onClick: () => { hush(); panel.hide(); startSession(game.mode, true); } }] : []),
       { label: game.mode === 'vr' ? 'VR 나가기' : '그만하기', onClick: abortToMenu },
     ],
-    footerL: game.booth ? '체험 모드는 기록을 남기지 않습니다' : '지금까지 기록은 저장되어 있습니다',
+    footerL: game.booth || game.surv ? '기록을 남기지 않는 모드입니다' : '지금까지 기록은 저장되어 있습니다',
   });
 }
 function resumeGame() {
   const from = game.pausedFrom;
   game.pausedFrom = null;
   game.phase = from.phase;
-  if (from.phase === 'play') {
+  if (from.phase === 'play' && game.surv) {
+    panel.hide(); // 서바이벌은 멈춘 자리에서 그대로 이어 간다
+  } else if (from.phase === 'play') {
     panel.hide();
     game.hudNoticeUntil = 0;
     scheduleNextTrial(performance.now() + 400);
@@ -1782,6 +1853,7 @@ function stopGame() {
   if (game.sessionId && (log.trials.length || log.rounds.length)) saveSession();
   game.phase = 'idle'; game.mode = null; game.T = null; game.R = null;
   game.subtitle = null; game.gunEquipped = false; game.booth = false;
+  game.surv = false; sv.hide();
   concept.group.visible = false;
   hush();
   musicStop();
@@ -1842,7 +1914,7 @@ function logRound(R) {
   saveSession();
 }
 function saveSession() {
-  if (game.booth) return; // 부스 체험은 기기에 기록을 남기지 않는다 (실험 기록·자동 조건 순서와 섞이지 않게)
+  if (game.booth || game.surv) return; // 부스 체험·서바이벌은 기기에 기록을 남기지 않는다 (실험 기록·자동 조건 순서와 섞이지 않게)
   lsSet('hudexp.s.' + game.sessionId, JSON.stringify({
     sessionId: game.sessionId, settings: S, mode: game.mode, cond: game.cond, sessionNo: game.sessionNo,
     done: game.phase === 'done', log,
@@ -1984,13 +2056,14 @@ function loop() {
 
   if (game.phase === 'starting' && --game.startFrames <= 0) { anchorAll(); enterField(); }
   if (game.reanchor && --game.reanchor <= 0) reanchor();
-  if (game.phase === 'play' && !game.T && now >= game.nextTrialAt) {
+  if (game.surv && game.phase === 'play') sv.update(now);
+  if (game.phase === 'play' && !game.surv && !game.T && now >= game.nextTrialAt) {
     if (game.R.waveHits >= game.R.goal) waveCleared(now);
     else newTrial(now);
   }
   runTimers(now);
   const sub = game.subtitle && now < game.subtitle.until ? game.subtitle : null;
-  if (game.phase === 'play') {
+  if (game.phase === 'play' && !game.surv) {
     const st = hudState(now);
     const key = JSON.stringify(st);
     if (key !== hud.key) { hud.key = key; drawHUD(st); }
@@ -2006,6 +2079,7 @@ function loop() {
     hud.key = '';
     hud.group.visible = false;
   }
+  if (game.surv) sv.frame(now);
   if (game.mode === 'vr') pollButtons();
   concept.group.visible = game.booth && game.gunEquipped && ['intro', 'play', 'paused'].includes(game.phase);
   if (concept.group.visible) drawConceptPanel();
@@ -2031,7 +2105,7 @@ const fontsReady = Promise.race([
   new Promise((r) => setTimeout(r, 3000)),
 ]).catch(() => {});
 
-async function enterVR(booth = false) {
+async function enterVR(booth = false, surv = false) {
   try {
     await fontsReady;
     initAudio();
@@ -2048,7 +2122,7 @@ async function enterVR(booth = false) {
     game.xrSession = session;
     // Quest에서 정면 다시 맞추기(Meta 버튼 길게)를 하면, 다음 프레임의 머리 방향으로 공간 정면을 새로 잡는다
     try { renderer.xr.getReferenceSpace().addEventListener('reset', () => { game.reanchor = 2; }); } catch { /* 지원 안 함 */ }
-    startSession('vr', booth);
+    startSession('vr', booth, surv);
   } catch (e) {
     $('status').textContent = 'VR 시작 실패: ' + e.message;
   }
@@ -2057,7 +2131,7 @@ function reanchor() {
   game.reanchor = 0;
   if (!game.mode || game.phase === 'starting') return;
   anchorAll();
-  if (panel.mesh.visible) placePanel(panel.spec && panel.spec.followHead);
+  if (panel.mesh.visible) placePanel(panel.spec && panel.spec.followHead, panel.spec && panel.spec.dist);
   if (owl.shown) placeOwl();
 }
 function onSessionEnd() {
@@ -2069,6 +2143,8 @@ $('btnVR').onclick = () => enterVR(false);
 $('btnDesk').onclick = async () => { await fontsReady; initAudio(); startSession('desktop'); };
 $('btnBoothVR').onclick = () => enterVR(true);
 $('btnBoothDesk').onclick = async () => { await fontsReady; initAudio(); startSession('desktop', true); };
+$('btnSurvVR').onclick = () => enterVR(false, true);
+$('btnSurvDesk').onclick = async () => { await fontsReady; initAudio(); startSession('desktop', false, true); };
 
 (async () => {
   fillForm();
@@ -2083,10 +2159,12 @@ $('btnBoothDesk').onclick = async () => { await fontsReady; initAudio(); startSe
   buildIcons();
   $('btnDesk').disabled = false;
   $('btnBoothDesk').disabled = false;
+  $('btnSurvDesk').disabled = false;
   let ok = false;
   try { ok = !!navigator.xr && await navigator.xr.isSessionSupported('immersive-vr'); } catch { ok = false; }
   $('btnVR').disabled = !ok;
   $('btnBoothVR').disabled = !ok;
+  $('btnSurvVR').disabled = !ok;
   $('status').textContent = ok
     ? 'VR 준비됨. 헤드셋을 쓰고 VR로 시작을 누르세요.'
     : (window.isSecureContext ? '이 브라우저에서는 VR을 쓸 수 없습니다. Quest 브라우저에서 여세요.' : 'VR은 HTTPS 주소에서만 됩니다.');
@@ -2166,6 +2244,7 @@ if (location.search.includes('debug')) {
     concept: () => ({ visible: concept.group.visible, spec: conceptSpec(),
       pos: concept.mesh.getWorldPosition(new THREE.Vector3()).toArray().map((v) => +v.toFixed(2)) }),
     saved: () => listSaved().length,
+    sv, // 서바이벌: sv.state(), sv.dbg.spawn(kind, az) 등
     // 설명판 그림을 화면 위에 크게 띄워 본다 (브라우저 확인용)
     conceptView(on = true) {
       const cv = concept.tex.image;
