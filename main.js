@@ -1127,7 +1127,7 @@ function pollButtons() {
 const WHITE = new THREE.Color(0xffffff);
 const gunTierColor = new THREE.Color(GUN_TIERS[0].color);
 function updateRays(now) {
-  let hover = -1;
+  let hover = -1, cardHover = -1;
   if (game.mode === 'vr') {
     for (const c of controllers) {
       if (!c.visible) continue;
@@ -1145,8 +1145,9 @@ function updateRays(now) {
         ret.material.color.set(res.kind === 'target' || res.kind === 'enemy' ? 0xffffff : res.kind === 'prop' ? 0xffc890 : 0xffd98a);
       }
       if (res && res.kind === 'panel') hover = panel.pick(res.uv);
-      // 가리키는 버튼이 바뀌면 살짝 진동
-      const hk = !res ? '' : res.kind === 'panel' ? 'p' + panel.pick(res.uv) : '';
+      if (res && res.kind === 'card') cardHover = res.idx;
+      // 가리키는 버튼(카드)이 바뀌면 살짝 진동
+      const hk = !res ? '' : res.kind === 'panel' ? 'p' + panel.pick(res.uv) : res.kind === 'card' ? 'c' + res.idx : '';
       if (hk !== c.userData.hoverKey) { c.userData.hoverKey = hk; if (hk && hk !== 'p-1') haptic(c, 0.12, 12); }
       // 리볼버 룬 보석: 단계를 깰수록 색이 바뀐다
       const gem = c.userData.gun.userData;
@@ -1160,9 +1161,11 @@ function updateRays(now) {
     raycaster.setFromCamera(mouse.ndc, camera);
     const res = castScene(raycaster);
     if (res && res.kind === 'panel') hover = panel.pick(res.uv);
+    if (res && res.kind === 'card') cardHover = res.idx;
     renderer.domElement.style.cursor = res ? 'pointer' : 'crosshair';
   }
   panel.setHover(hover);
+  if (game.surv) sv.setHover(cardHover);
 }
 
 // 마우스: 드래그 = 둘러보기, 클릭 = 쏘기
@@ -1224,6 +1227,10 @@ function onShoot(rc, ctrl) {
   const res = castScene(rc);
   if (res && res.kind === 'panel') { haptic(ctrl, 0.3, 25); panel.click(panel.pick(res.uv)); return; }
   if (game.surv && game.phase === 'play') { sv.shoot(rc, ctrl, res); return; }
+  if (game.surv && game.phase === 'levelup') { // 레벨 업 카드를 쏘면 고른다 (총은 나가지 않음)
+    if (res && res.kind === 'card') { haptic(ctrl, 0.4, 30); sv.pick(res.idx); }
+    return;
+  }
   if (game.phase === 'play' && game.T) {
     const T = game.T;
     if (T.state === 'read') {

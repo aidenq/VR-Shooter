@@ -7,10 +7,13 @@
 // ============================================================
 import * as THREE from 'three';
 import {
-  DEG, FONT, SERIF, TX, rr, goldText, canvasTex, drawFrame, drawIcon,
+  DEG, TX, canvasTex,
   makeMonster, makeBurst, makeFloatText, makeBullet, makeOwl,
 } from './art.js';
 import { GL } from './models.js';
+import {
+  drawHearts, drawTimer, drawKills, drawRadar, drawLevel, drawUps, drawNotice, drawCard, drawBanner,
+} from './survivorHud.js';
 
 export const SV_DURATION = 180; // 초
 export const SV_HEARTS = 10;
@@ -93,24 +96,86 @@ export function createSurvivor(ctx) {
     for (const k of KIND_KEYS) for (const e of pool[k]) tmp.remove(e.g);
   }
 
-  // ---------------- 퀘스트 창 (HUD): 초점 거리, 몸을 돌리면 천천히 따라온다 ----------------
-  const HW = 1024, HH = 512;
-  const hudC = canvasTex(HW, HH);
-  const hudMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, HH / HW),
-    new THREE.MeshBasicMaterial({ map: hudC.tex, transparent: true, depthTest: false, depthWrite: false, fog: false }));
-  hudMesh.renderOrder = 999;
-  const hudGroup = new THREE.Group();
-  hudGroup.add(hudMesh);
-  hudGroup.visible = false;
-  scene.add(hudGroup);
-  const HUD_DOWN = 18; // 정면 눈높이 아래 (°): 쏘는 시선을 덜 가리게 실험(10°)보다 조금 아래
-  const HUD_ANGLE = 26; // 가로 시각각 (°). 레이더·생명을 읽기 쉽게 실험(20°)보다 크게
-  function placeHudMesh() {
-    const S = ctx.S(), d = S.focal, a = HUD_DOWN * DEG;
-    const w = 2 * d * Math.tan(HUD_ANGLE * DEG / 2);
-    hudMesh.scale.set(w, w, 1);
-    hudMesh.position.set(0, -d * Math.sin(a), -d * Math.cos(a));
-    hudMesh.rotation.set(-a, 0, 0);
+  // ---------------- HUD: 머리에 붙어 따라오는 조각들 (12/9 저녁, 사용자 의견) ----------------
+  // 모두 초점 거리(메뉴 B 값)에 있고, 시야 가장자리에 흩어 둔다. az는 오른쪽 +, el은 위 + (°), w는 가로 시각각 (°).
+  const hud = new THREE.Group();
+  hud.visible = false;
+  scene.add(hud);
+  const widgets = {};
+  function widget(name, cw, ch, az, el, w) {
+    const { ctx: c, tex } = canvasTex(cw, ch);
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, ch / cw),
+      new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false, fog: false }));
+    mesh.renderOrder = 999;
+    hud.add(mesh);
+    widgets[name] = { c, tex, mesh, cw, ch, az, el, w, key: null };
+  }
+  widget('hearts', 640, 96, -16, 13, 15);
+  widget('timer', 320, 128, 0, 15.5, 7);
+  widget('kills', 384, 128, 15, 13, 8);
+  widget('radar', 400, 400, -19, -12, 11);
+  widget('level', 800, 140, 0, -17, 16);
+  widget('ups', 480, 240, 19, -12, 10);
+  widget('notice', 1200, 150, 0, 7, 26);
+  const _zf = new THREE.Vector3(0, 0, 1);
+  function layoutHud() {
+    const d = ctx.S().focal;
+    for (const w of Object.values(widgets)) {
+      const dir = new THREE.Vector3(Math.sin(w.az * DEG) * Math.cos(w.el * DEG), Math.sin(w.el * DEG), -Math.cos(w.az * DEG) * Math.cos(w.el * DEG));
+      w.mesh.position.copy(dir).multiplyScalar(d);
+      w.mesh.quaternion.setFromUnitVectors(_zf, dir.negate()); // 눈을 향하게
+      w.mesh.scale.setScalar(2 * d * Math.tan(w.w * DEG / 2));
+    }
+  }
+  function widgetsOn(on) { for (const w of Object.values(widgets)) w.mesh.visible = on; }
+  // 그릴 내용(key)이 바뀐 조각만 다시 그린다
+  function paint(name, key, fn) {
+    const w = widgets[name];
+    if (w.key === key) return;
+    w.key = key;
+    fn(w.c, w.cw, w.ch);
+    w.tex.needsUpdate = true;
+  }
+
+  // ---------------- 레벨 업 카드: 눈앞 초점 거리에 세 장, 쏘면 고른다 ----------------
+  const cardsRoot = new THREE.Group();
+  cardsRoot.visible = false;
+  scene.add(cardsRoot);
+  const CW = 512, CH = 720, CARD_DEG = 14, CARD_GAP = 16;
+  const cardMeshes = [0, 1, 2].map((i) => {
+    const { ctx: c, tex } = canvasTex(CW, CH);
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, CH / CW),
+      new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false, fog: false }));
+    mesh.renderOrder = 1001;
+    mesh.userData = { c, tex, idx: i };
+    const holder = new THREE.Group(); // 원호로 둘러선 자리
+    holder.add(mesh);
+    cardsRoot.add(holder);
+    return mesh;
+  });
+  // 고르는 동안 주변을 어둡게 (카드만 또렷하게)
+  const dim = new THREE.Mesh(new THREE.SphereGeometry(1.1, 24, 16),
+    new THREE.MeshBasicMaterial({ color: 0x05030a, transparent: true, opacity: 0, side: THREE.BackSide, depthTest: false, depthWrite: false, fog: false }));
+  dim.renderOrder = 1000;
+  cardsRoot.add(dim);
+  const banner = (() => {
+    const { ctx: c, tex } = canvasTex(1024, 260);
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 260 / 1024),
+      new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false, fog: false }));
+    mesh.renderOrder = 1001;
+    cardsRoot.add(mesh);
+    return { c, tex, mesh };
+  })();
+  function layoutCards() {
+    const d = ctx.S().focal, w = 2 * d * Math.tan(CARD_DEG * DEG / 2);
+    cardMeshes.forEach((m, i) => {
+      const a = (i - 1) * CARD_GAP * DEG;
+      m.parent.position.set(Math.sin(a) * d, -0.05, -Math.cos(a) * d);
+      m.parent.rotation.set(0, -a, 0);
+      m.scale.setScalar(w);
+    });
+    banner.mesh.position.set(0, -0.05 + w * CH / CW / 2 + 0.09, -d);
+    banner.mesh.scale.setScalar(w * 1.7);
   }
 
   // 아픔 표시: 눈앞을 잠깐 붉게
@@ -145,7 +210,7 @@ export function createSurvivor(ctx) {
     return {
       t: 0, hearts: SV_HEARTS, kills: 0, xp: 0, lv: 1, pendingLv: 0, up: {}, spawnAt: 0.6,
       swarms: [40, 85, 130, 165], swarmN: [7, 9, 11, 13], notice: null, lastNow: 0,
-      hudYaw: null, hudFollow: false, hudDrawAt: 0, hurtT: -1e9, lastAuto: 0, owlAt: 0, orbAng: 0,
+      radarAt: 0, cards: null, hurtT: -1e9, lastAuto: 0, owlAt: 0, orbAng: 0,
       over: false, killsByKind: { slime: 0, demon: 0, ghost: 0, mushroom: 0 },
     };
   }
@@ -223,6 +288,11 @@ export function createSurvivor(ctx) {
     return out.sort((a, b) => a.dist - b.dist);
   }
   function cast(rc) {
+    // 레벨 업 카드
+    if (st && st.cards && ctx.phase() === 'levelup') {
+      const c = rc.intersectObjects(cardMeshes, false)[0];
+      if (c) return { kind: 'card', idx: c.object.userData.idx, dist: c.distance, point: c.point };
+    }
     const h = rayHits(rc.ray.origin, rc.ray.direction)[0];
     return h ? { kind: 'enemy', dist: h.dist, point: h.point, obj: h.e } : null;
   }
@@ -293,7 +363,7 @@ export function createSurvivor(ctx) {
   function intro() {
     ctx.setPhase('intro');
     root.visible = true;
-    hudGroup.visible = false;
+    hud.visible = false;
     ctx.owlSay('사방에서 몬스터가 몰려와! 돌아보며 다 쓸어 버려!', 4200);
     const best = loadBest()[0];
     panel.show({
@@ -316,8 +386,9 @@ export function createSurvivor(ctx) {
     panel.hide();
     st = fresh();
     root.visible = true;
-    placeHudMesh();
-    hudGroup.visible = true;
+    layoutHud();
+    for (const w of Object.values(widgets)) w.key = null;
+    hud.visible = true;
     st.lastNow = performance.now();
     ctx.setPhase('play');
     ctx.sfx.chime([523, 784, 1047], 0.09, 0.08, 0.3);
@@ -463,34 +534,76 @@ export function createSurvivor(ctx) {
     ctx.setPhase('levelup');
     ctx.sfx.chime([784, 988, 1175, 1568], 0.07, 0.09, 0.35);
     ctx.sfx.haptic(null, 0.6, 100);
-    const cards = cardsFor();
-    // 마구 쏘다가 카드가 잘못 골리지 않게 잠깐 잠가 둔다. 일시정지했다 돌아와도 같은 판을 쓰므로 버튼 상태를 판 안에 둔다.
-    const spec = {
-      followHead: true, dist: ctx.S().focal,
-      kicker: '레벨 업!', title: `Lv ${st.lv}`,
-      lines: ['강화 하나를 쏘세요 · 고르는 동안 시간이 멈춥니다'],
-      buttons: cards.map((u) => ({
-        label: u.k === 'heal' ? u.name : `${u.name} ${lvOf(u.k) + 1}`,
-        sub: u.sub(lvOf(u.k)),
-        disabled: true,
-        onClick: () => choose(u),
-      })),
-    };
-    panel.show(spec);
-    ctx.after(550, () => {
-      for (const b of spec.buttons) b.disabled = false;
-      if (panel.spec === spec) panel.draw();
+    const ups = cardsFor();
+    // 지금 보는 쪽 눈높이에 세운다
+    const h = head();
+    cardsRoot.position.copy(h.pos);
+    cardsRoot.rotation.set(0, h.yaw, 0);
+    layoutCards();
+    cardMeshes.forEach((m, i) => {
+      const u = ups[i];
+      m.parent.visible = !!u;
+      if (!u) return;
+      const l = lvOf(u.k);
+      drawCard(m.userData.c, CW, CH, { k: u.k, name: u.name, sub: u.sub(l), level: l, max: u.max, isNew: u.k !== 'heal' && l === 0 });
+      m.userData.tex.needsUpdate = true;
     });
+    drawBanner(banner.c, 1024, 260, st.lv);
+    banner.tex.needsUpdate = true;
+    const now = performance.now();
+    // 마구 쏘다가 카드가 잘못 골리지 않게, 나타나는 동안(0.55초)은 잠가 둔다
+    st.cards = { ups, t0: now, unlockAt: now + 550, hover: -1, picked: -1, pickT: 0 };
   }
-  function choose(u) {
+  // 카드를 쐈을 때
+  function pick(i) {
+    const C = st && st.cards;
+    if (!C || C.picked >= 0 || !C.ups[i]) return;
+    if (performance.now() < C.unlockAt) return;
+    const u = C.ups[i];
+    C.picked = i; C.pickT = performance.now();
     if (u.k === 'heal') st.hearts = Math.min(SV_HEARTS, st.hearts + 3);
     else st.up[u.k] = lvOf(u.k) + 1;
-    notice(`${u.name} 강화!`, '#9dffb0', 1.6);
-    panel.hide();
+    ctx.sfx.chime([1047, 1319, 1568, 2093], 0.05, 0.09, 0.3);
+    ctx.sfx.haptic(null, 0.8, 90);
+    const m = cardMeshes[i];
+    ctx.addFxObj(makeBurst(m.getWorldPosition(V()), parseInt((u.k === 'heal' ? 'ff5a7a' : 'ffd36a'), 16), 0.1, performance.now()));
+  }
+  function hideCards() {
+    cardsRoot.visible = false;
+    if (st) st.cards = null;
+  }
+  // 고른 카드가 커지고 나머지가 사라진 뒤 (0.38초) 다시 시작
+  function finishPick() {
+    const u = st.cards.ups[st.cards.picked];
+    hideCards();
+    notice(`${u.name}${u.k === 'heal' ? '!' : ` ${lvOf(u.k)}`}`, '#9dffb0', 1.4);
     st.lastNow = performance.now();
     if (st.pendingLv) { openLevelUp(); return; }
     ctx.setPhase('play');
   }
+  const easeBack = (k) => { const c1 = 1.7; return 1 + (c1 + 1) * (k - 1) ** 3 + c1 * (k - 1) ** 2; };
+  function animateCards(now) {
+    const C = st && st.cards;
+    cardsRoot.visible = !!C && ctx.phase() === 'levelup';
+    if (!cardsRoot.visible) return;
+    const pk = C.picked >= 0 ? Math.min(1, (now - C.pickT) / 380) : 0;
+    cardMeshes.forEach((m, i) => {
+      const k = Math.min(1, Math.max(0, (now - C.t0 - i * 90) / 320));
+      let s = k > 0 ? easeBack(k) : 0.001;
+      let op = 1;
+      if (C.picked < 0 && C.hover === i && now >= C.unlockAt) s *= 1.08 + 0.02 * Math.sin(now / 120);
+      if (C.picked === i) s *= 1.08 + 0.25 * pk;
+      else if (C.picked >= 0) { op = 1 - pk; s *= 1 - 0.3 * pk; }
+      if (now < C.unlockAt) op *= 0.75;
+      m.scale.setScalar(Math.max(0.001, s) * 2 * ctx.S().focal * Math.tan(CARD_DEG * DEG / 2));
+      m.material.opacity = op;
+    });
+    const kb = Math.min(1, (now - C.t0) / 300);
+    banner.mesh.material.opacity = kb * (1 - pk);
+    dim.material.opacity = 0.55 * kb * (1 - pk);
+    if (pk >= 1) finishPick();
+  }
+  function setHover(i) { if (st && st.cards) st.cards.hover = i; }
 
   // ---------------- 끝 ----------------
   function loadBest() {
@@ -512,7 +625,8 @@ export function createSurvivor(ctx) {
     ctx.after(24 * 40 + 50, () => { for (const e of [...enemies]) remove(e); });
     for (const o of orbs) o.visible = false;
     buddy.root.visible = false;
-    hudGroup.visible = false;
+    hud.visible = false;
+    hideCards();
     ctx.setPhase('svdone');
     if (survived) ctx.sfx.chime([659, 880, 1175, 1568], 0.12, 0.1, 0.4);
     else { ctx.sfx.sweep('sawtooth', 400, 80, 0.9, 0.08); ctx.sfx.haptic(null, 1, 300); }
@@ -543,89 +657,54 @@ export function createSurvivor(ctx) {
   }
 
   // ---------------- 그리기 ----------------
-  function drawHUD(h) {
-    const c = hudC.ctx, W = HW, H = HH;
-    c.clearRect(0, 0, W, H);
-    c.save(); c.globalAlpha = 0.85; drawFrame(c, W, H, 40); c.restore();
-    c.textBaseline = 'middle';
-    // 위쪽 줄: 생명 · 남은 시간 · 처치 수
-    const y = 78;
-    for (let i = 0; i < SV_HEARTS; i++) drawHeart(c, 66 + i * 36, y, 17, i < st.hearts);
+  const hex = (n) => '#' + n.toString(16).padStart(6, '0');
+  function drawHUD(h, now) {
+    const flash = now - st.hurtT < 450;
+    paint('hearts', `${st.hearts}|${flash}`, (c, W, H) => drawHearts(c, W, H, st.hearts, SV_HEARTS, flash));
     const left = Math.max(0, Math.ceil(SV_DURATION - st.t));
-    c.textAlign = 'center'; c.font = `900 60px ${FONT}`;
-    c.fillStyle = left <= 10 ? '#ff8b7b' : '#fff4dc';
-    c.fillText(`${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`, W / 2 + 60, y + 2);
-    c.textAlign = 'right'; c.font = `700 40px ${FONT}`; c.fillStyle = '#f4e8cc';
-    c.fillText(`처치 ${st.kills}`, W - 58, y);
-    drawIcon(c, 'target', W - 58 - c.measureText(`처치 ${st.kills}`).width - 30, y, 40);
-    // 레이더: 위가 지금 보는 쪽, 가운데가 나. 바깥 원 = 10 m, 안쪽 붉은 원 = 닿기 직전
-    const cx = 190, cy = 298, R = 150, M = 10;
-    c.save();
-    c.beginPath(); c.arc(cx, cy, R, 0, Math.PI * 2); c.fillStyle = 'rgba(0,0,0,0.38)'; c.fill();
-    c.lineWidth = 2; c.strokeStyle = 'rgba(230,195,106,0.55)'; c.stroke();
-    c.beginPath(); c.arc(cx, cy, R * 3 / M, 0, Math.PI * 2); c.strokeStyle = 'rgba(255,110,110,0.55)'; c.stroke();
-    c.beginPath(); c.moveTo(cx, cy); c.arc(cx, cy, R, -Math.PI / 2 - 0.6, -Math.PI / 2 + 0.6); c.closePath();
-    c.fillStyle = 'rgba(255,230,160,0.09)'; c.fill();
-    const fx = -Math.sin(h.yaw), fz = -Math.cos(h.yaw); // 앞
-    const rx = Math.cos(h.yaw), rz = -Math.sin(h.yaw);  // 오른쪽
-    for (const e of enemies) {
-      if (e.dying) continue;
-      const dx = e.g.position.x - h.pos.x, dz = e.g.position.z - h.pos.z;
-      const f = dx * fx + dz * fz, r = dx * rx + dz * rz;
-      const d = Math.hypot(f, r), s = Math.min(1, d / M) * R / Math.max(d, 1e-6);
-      const near = d < 3;
-      c.beginPath(); c.arc(cx + r * s, cy - f * s, near ? 11 : 8, 0, Math.PI * 2);
-      c.fillStyle = near ? '#ff5050' : '#' + KINDS[e.kind].color.toString(16).padStart(6, '0');
-      c.fill(); c.lineWidth = 2; c.strokeStyle = '#140c10'; c.stroke();
-    }
-    c.beginPath(); c.moveTo(cx, cy - 13); c.lineTo(cx + 10, cy + 9); c.lineTo(cx - 10, cy + 9); c.closePath();
-    c.fillStyle = '#ffe6a8'; c.fill();
-    c.restore();
-    // 오른쪽: 레벨과 경험치 막대, 가진 강화
-    const lx = 390, lw = W - 60 - lx;
-    c.textAlign = 'left'; goldText(c, `Lv ${st.lv}`, lx, 200, 50, SERIF);
+    paint('timer', left, (c, W, H) => drawTimer(c, W, H, left, left <= 10));
+    paint('kills', st.kills, (c, W, H) => drawKills(c, W, H, st.kills));
     const need = xpNeed(st.lv), k = Math.min(1, st.xp / need);
-    c.save();
-    rr(c, lx + 130, 186, lw - 130, 30, 15); c.fillStyle = 'rgba(0,0,0,0.45)'; c.fill();
-    if (k > 0) { rr(c, lx + 130, 186, (lw - 130) * k, 30, 15); const g = c.createLinearGradient(lx, 0, lx + lw, 0); g.addColorStop(0, '#5fb8ff'); g.addColorStop(1, '#b36bff'); c.fillStyle = g; c.fill(); }
-    c.restore();
-    const ups = UPGRADES.filter((u) => u.k !== 'heal' && lvOf(u.k)).map((u) => `${u.name} ${lvOf(u.k)}`);
-    c.font = `500 34px ${FONT}`; c.fillStyle = '#d8c9a8';
-    const rows = [];
-    for (let i = 0; i < ups.length; i += 3) rows.push(ups.slice(i, i + 3).join(' · '));
-    (rows.length ? rows : ['강화 없음']).slice(0, 2).forEach((t, i) => c.fillText(t, lx, 262 + i * 46));
-    // 알림 줄
-    if (st.notice && st.t < st.notice.until) {
-      c.textAlign = 'center'; c.font = `900 46px ${FONT}`; c.fillStyle = st.notice.color;
-      c.shadowColor = 'rgba(0,0,0,0.7)'; c.shadowBlur = 8;
-      c.fillText(st.notice.text, lx + lw / 2, 410);
-      c.shadowBlur = 0; c.shadowColor = 'transparent';
-    }
-    hudC.tex.needsUpdate = true;
-  }
-  function drawHeart(c, x, y, r, full) {
-    c.save(); c.translate(x, y); c.scale(r / 10, r / 10);
-    c.beginPath(); c.moveTo(0, 9); c.bezierCurveTo(-14, -1, -8, -13, 0, -5); c.bezierCurveTo(8, -13, 14, -1, 0, 9); c.closePath();
-    c.fillStyle = full ? '#ff4a5c' : 'rgba(255,255,255,0.12)'; c.fill();
-    c.lineWidth = 1.6; c.strokeStyle = full ? '#5a0a14' : 'rgba(255,255,255,0.3)'; c.stroke();
-    if (full) { c.beginPath(); c.arc(-4, -4, 2.2, 0, Math.PI * 2); c.fillStyle = 'rgba(255,255,255,0.7)'; c.fill(); }
-    c.restore();
-  }
-  // 매 프레임 (play가 아닐 때도): HUD 따라오기·그리기, 아픔 표시
-  function frame(now) {
-    const h = head();
-    if (hudGroup.visible && st) {
-      if (st.hudYaw === null) st.hudYaw = h.yaw;
-      const diff = wrapAng(h.yaw - st.hudYaw);
-      if (Math.abs(diff) > 28 * DEG) st.hudFollow = true;
-      if (st.hudFollow) {
-        st.hudYaw += diff * Math.min(1, 0.09 * 60 * 0.016); // 부드럽게 따라온다
-        if (Math.abs(diff) < 3 * DEG) st.hudFollow = false;
+    paint('level', `${st.lv}|${k.toFixed(3)}`, (c, W, H) => drawLevel(c, W, H, st.lv, k));
+    const ups = UPGRADES.filter((u) => u.k !== 'heal' && lvOf(u.k)).map((u) => ({ k: u.k, l: lvOf(u.k) }));
+    paint('ups', JSON.stringify(ups), (c, W, H) => drawUps(c, W, H, ups));
+    const nt = st.notice && st.t < st.notice.until ? st.notice : null;
+    paint('notice', nt ? nt.text + nt.color : '', (c, W, H) => drawNotice(c, W, H, nt && nt.text, nt && nt.color));
+    // 알림은 사라질 때 흐려진다
+    widgets.notice.mesh.material.opacity = nt ? Math.min(1, (nt.until - st.t) / 0.4) : 0;
+    // 레이더: 위 = 보는 쪽, 바깥 원 10 m, 붉은 원 3 m. 15번/초
+    if (now - st.radarAt > 66) {
+      st.radarAt = now;
+      const M = 10;
+      const fx = -Math.sin(h.yaw), fz = -Math.cos(h.yaw), rx = Math.cos(h.yaw), rz = -Math.sin(h.yaw);
+      const dots = [];
+      for (const e of enemies) {
+        if (e.dying) continue;
+        const dx = e.g.position.x - h.pos.x, dz = e.g.position.z - h.pos.z;
+        const f = dx * fx + dz * fz, r = dx * rx + dz * rz, d = Math.hypot(f, r);
+        const s = Math.min(1, d / M) / Math.max(d, 1e-6);
+        dots.push({ x: r * s, y: f * s, color: hex(KINDS[e.kind].color), near: d < 3 });
       }
-      hudGroup.position.copy(h.pos);
-      hudGroup.rotation.set(0, st.hudYaw, 0);
-      if (now - st.hudDrawAt > 66) { st.hudDrawAt = now; drawHUD(h); }
+      const w = widgets.radar;
+      drawRadar(w.c, w.cw, w.ch, dots, now / 600);
+      w.tex.needsUpdate = true;
     }
+  }
+  // 매 프레임 (play가 아닐 때도): HUD를 머리에 붙이기(조금 부드럽게)·그리기, 카드, 아픔 표시
+  let lastFrame = 0;
+  const _q = new THREE.Quaternion();
+  function frame(now) {
+    const dt = Math.min(0.1, (now - (lastFrame || now)) / 1000);
+    lastFrame = now;
+    const h = head();
+    if (hud.visible && st) widgetsOn(!(st.cards && ctx.phase() === 'levelup')); // 카드를 고르는 동안은 HUD를 숨긴다
+    if (hud.visible && st) {
+      hud.position.copy(h.pos);
+      camera.getWorldQuaternion(_q);
+      hud.quaternion.slerp(_q, 1 - Math.exp(-dt * 22)); // 머리를 거의 바로 따라온다 (떨림만 걸러 냄)
+      drawHUD(h, now);
+    }
+    animateCards(now);
     const k = st ? (now - st.hurtT) / 350 : 1;
     hurtMesh.material.opacity = k < 1 ? 0.45 * (1 - k) : 0;
     hurtMesh.visible = hurtMesh.material.opacity > 0.01;
@@ -635,14 +714,15 @@ export function createSurvivor(ctx) {
     for (const e of [...enemies]) remove(e);
     for (const o of orbs) o.visible = false;
     buddy.root.visible = false;
-    hudGroup.visible = false;
+    hud.visible = false;
+    cardsRoot.visible = false;
     hurtMesh.visible = false;
     st = null;
   }
   function hide() { clear(); root.visible = false; }
 
   return {
-    prepare, intro, start, update, frame, cast, shoot, clear, hide,
+    prepare, intro, start, update, frame, cast, shoot, clear, hide, pick, setHover,
     state: () => st, enemies, KINDS,
     // 테스트용
     dbg: {
@@ -652,7 +732,8 @@ export function createSurvivor(ctx) {
       up: (k, l) => { if (st) st.up[k] = l; },
       hearts: (n) => { if (st) st.hearts = n; },
       best: loadBest,
-      hudCanvas: () => hudC.ctx.canvas,
+      widgets,
+      cards: () => st && st.cards && { ...st.cards, ups: st.cards.ups.map((u) => u.k) },
     },
   };
 }
