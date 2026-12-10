@@ -124,6 +124,24 @@ function skull(c, cx, cy, s) {
   for (const x of [-0.2, 0, 0.2]) c.fillRect(x - 0.025, 0.4, 0.05, 0.15);
   c.restore();
 }
+function star(c, cx, cy, s) {
+  c.save(); c.translate(cx, cy); c.scale(s / 2, s / 2);
+  c.shadowColor = 'rgba(255,210,90,0.8)'; c.shadowBlur = 14;
+  c.beginPath();
+  for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, r = i % 2 ? 0.42 : 0.95; c.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
+  c.closePath();
+  const g = c.createLinearGradient(0, -1, 0, 1); g.addColorStop(0, '#fff3b0'); g.addColorStop(1, '#f0a020');
+  c.fillStyle = g; c.fill(); c.shadowBlur = 0; c.lineWidth = 0.09; c.strokeStyle = INK; c.stroke();
+  c.restore();
+}
+// 점수 (별 + 숫자)
+export function drawScore(c, W, H, n) {
+  c.clearRect(0, 0, W, H);
+  c.textBaseline = 'middle';
+  star(c, H * 0.48, H / 2, H * 0.74);
+  c.textAlign = 'left';
+  outlined(c, n.toLocaleString('en-US'), H * 0.95, H / 2 + 4, H * 0.62, goldGrad(c, H / 2, H * 0.62), { font: SERIF, lw: 0.12 });
+}
 export function drawKills(c, W, H, n) {
   c.clearRect(0, 0, W, H);
   c.textBaseline = 'middle';

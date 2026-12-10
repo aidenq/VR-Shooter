@@ -660,12 +660,18 @@ const panel = (() => {
     p.spec = spec; p.hover = -1;
     const b = spec.buttons || [];
     const cards = b.some((x) => x.icon);
-    const n = b.length, pad = 48, gap = cards ? 20 : 16;
-    const bh = cards ? 250 : b.some((x) => x.sub) ? 130 : 110;
-    const y = H - pad - bh - (spec.footerL || spec.footerR ? 44 : 0);
-    const bw = Math.min(360, (W - 2 * pad - gap * (n - 1)) / n);
-    let x = (W - (bw * n + gap * (n - 1))) / 2;
-    p.rects = b.map(() => { const r = { x, y, w: bw, h: bh }; x += bw + gap; return r; });
+    const pad = 48, gap = cards ? 20 : 16;
+    // spec.rows: 줄마다 버튼 수 (예: [2, 3]). 없으면 한 줄
+    const rows = spec.rows || [b.length];
+    const bh = cards ? 250 : b.some((x) => x.sub) ? 130 : rows.length > 1 ? 96 : 110;
+    const yLast = H - pad - bh - (spec.footerL || spec.footerR ? 44 : 0);
+    p.rects = [];
+    rows.forEach((n, ri) => {
+      const y = yLast - (rows.length - 1 - ri) * (bh + gap);
+      const bw = Math.min(360, (W - 2 * pad - gap * (n - 1)) / n);
+      let x = (W - (bw * n + gap * (n - 1))) / 2;
+      for (let i = 0; i < n; i++) { p.rects.push({ x, y, w: bw, h: bh }); x += bw + gap; }
+    });
     p.animT0 = performance.now(); // 별·경험치·카드 애니메이션 시작
     if (spec.anim) spec._k = 0;
     p.draw();
@@ -1825,7 +1831,10 @@ function togglePause() {
   from.t = performance.now();
   game.pausedFrom = from;
   game.phase = 'paused';
-  panel.show({
+  panel.show(pauseSpec(from));
+}
+function pauseSpec(from) {
+  return {
     followHead: true, // 일시정지 메뉴만 지금 보고 있는 쪽에 뜬다
     title: '일시정지',
     lines: game.surv ? ['몬스터와 시간이 멈춰 있습니다.']
@@ -1833,6 +1842,8 @@ function togglePause() {
     buttons: [
       { label: '계속하기', onClick: resumeGame },
       ...(game.surv ? [
+        // HUD 거리를 실험의 A·B·C로 바꿔 본다 (누를 때마다 다음 거리, 뒤의 HUD가 바로 바뀐다)
+        { label: `HUD → ${sv.nextHudCond()} 거리`, onClick: () => { sv.setHudCond(sv.nextHudCond()); panel.show(pauseSpec(from)); } },
         { label: '다시 하기', onClick: () => { game.pausedFrom = null; sv.start(); } },
         { label: '다음 사람', onClick: () => { game.pausedFrom = null; hush(); panel.hide(); startSession(game.mode, false, true); } },
       ] : []),
@@ -1841,7 +1852,8 @@ function togglePause() {
       { label: game.mode === 'vr' ? 'VR 나가기' : '그만하기', onClick: abortToMenu },
     ],
     footerL: game.booth || game.surv ? '기록을 남기지 않는 모드입니다' : '지금까지 기록은 저장되어 있습니다',
-  });
+    ...(game.surv ? { footerR: `지금 HUD: ${sv.hudLabel()}`, rows: [2, 3] } : {}),
+  };
 }
 function resumeGame() {
   const from = game.pausedFrom;
@@ -2202,6 +2214,7 @@ if (location.search.includes('debug')) {
       camera.add(g); window.__gp = g;
     },
     look: (yawDeg, pitchDeg = 0) => { mouse.yaw = yawDeg * DEG; mouse.pitch = pitchDeg * DEG; },
+    camPos: () => camera.getWorldPosition(new THREE.Vector3()),
     // 그 방향을 보고 화면 가운데를 쏜다 (브라우저 확인용)
     fireAt(yawDeg, pitchDeg = 0) {
       mouse.yaw = yawDeg * DEG; mouse.pitch = pitchDeg * DEG; loop();

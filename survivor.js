@@ -1,9 +1,10 @@
 // ============================================================
 // 서바이벌 (부스 놀이, 12/9, 처음 이름은 3분 서바이벌). 실험·부스 체험과 따로 도는 모드이고 기록을 남기지 않는다.
 // 제자리에 서서 360° 사방에서 다가오는 몬스터를 돌아보며 쏜다. 몬스터가 1 m 안까지 오면 생명이 하나 준다.
-// 생명 10개를 다 잃거나 정한 시간(메뉴의 분, 기본 2분)이 지나면 끝나고, 처치 수가 점수다. 처치하면 경험치가 쌓이고, 레벨이 오르면
+// 생명 10개를 다 잃거나 정한 시간(메뉴의 분, 기본 2분)이 지나면 끝나고, 점수(몬스터마다 10–30점)로 순위를 매긴다. 처치하면 경험치가 쌓이고, 레벨이 오르면
 // 강화 카드 셋 중 하나를 쏴서 고른다 (고르는 동안 시간이 멈춘다).
-// 퀘스트 창(HUD)은 실험 결과에서 눈이 가장 편했던 초점 거리(S.focal, 1.4 m)에 두고, 몸을 돌리면 천천히 따라온다.
+// 퀘스트 창(HUD)은 실험 결과에서 눈이 가장 편했던 초점 거리(B, S.focal 1.4 m)에 두고 머리를 따라온다.
+// 일시정지 메뉴에서 실험의 A·B·C 거리로 바꿔 볼 수 있다 (관람객이 연구 결과를 직접 느껴 보게, 12/10). 다음 사람이면 B로 돌아간다.
 // ============================================================
 import * as THREE from 'three';
 import {
@@ -12,7 +13,7 @@ import {
 } from './art.js';
 import { GL } from './models.js';
 import {
-  drawHearts, drawTimer, drawKills, drawRadar, drawLevel, drawUps, drawNotice, drawCard, drawBanner,
+  drawHearts, drawTimer, drawScore, drawRadar, drawLevel, drawUps, drawNotice, drawCard, drawBanner,
 } from './survivorHud.js';
 
 export const SV_BASE = 180; // 난이도 곡선을 만든 기준 길이 (초). 플레이 시간이 다르면 등장 시각·무리 시각을 비율로 줄이거나 늘린다
@@ -25,7 +26,7 @@ const MAX_ALIVE = 40;
 const BULLET_SPEED = 75;  // main.js와 같게 (보이기만 함)
 const BEST_KEY = 'hudsurv.best'; // 부스 최고 기록 (실험 기록 hudexp.* 와 섞이지 않게 따로)
 
-// 몬스터 종류: from = 몇 초부터 나오는지, w = 나오는 비율, xp = 처치 경험치
+// 몬스터 종류: from = 몇 초부터 나오는지, w = 나오는 비율, xp = 처치 경험치 (점수는 xp × 10)
 const KINDS = {
   slime: { word: '슬라임', hp: 1, speed: 0.85, xp: 1, scale: 0.32, fly: 0, color: 0x2fd16f, anim: 'Walk', from: 0, w: 1 },
   demon: { word: '박쥐', hp: 1, speed: 1.45, xp: 1, scale: 0.27, fly: 1.55, color: 0xff4545, anim: 'Flying_Idle', from: 25, w: 0.7 },
@@ -37,7 +38,7 @@ const POOL_PER_KIND = 12;
 
 // 강화 카드. l = 지금 단계 (0이면 아직 없음)
 const AUTO_RATE = [0, 4, 6, 8];       // 연사: 초당 발 수
-const OWL_CD = [0, 1.5, 1.0, 0.6];    // 부엉 사격: 쏘는 간격 (초)
+const OWL_CD = [0, 1.6, 1.2, 0.85];   // 부엉 사격: 쏘는 간격 (초). 12/10 조금 느리게
 const ORBS = [0, 2, 3, 4, 5];         // 수호 룬 개수
 const BOOM_R = [0, 1.4, 2.1];         // 폭발탄 반지름 (m)
 const UPGRADES = [
@@ -50,7 +51,12 @@ const UPGRADES = [
   { k: 'boom', name: '폭발탄', max: 2, sub: (l) => (l ? '폭발이 더 크게' : '처치하면 주변 폭발') },
   { k: 'heal', name: '회복', max: 99, sub: () => '생명 +3', when: (st) => st.hearts < SV_HEARTS },
 ];
-const xpNeed = (lv) => 6 + 4 * (lv - 1); // lv → lv+1에 필요한 경험치 (조준 봇이 3분에 Lv 16이어서 12/9 늘림)
+const xpNeed = (lv) => 6 + 5 * (lv - 1); // lv → lv+1에 필요한 경험치 (조준 봇이 3분에 Lv 16이어서 12/9 늘림, 12/10 몬스터가 늘어 한 번 더)
+// 난이도 (12/10, 사용자: "강화 잘 고르면 되게 쉽다". 조준 봇이 좋은 강화로 2분 동안 생명을 하나도 안 잃었다)
+// k = 판 진행 비율 (0–1)
+const spawnGap = (k) => 0.95 - 0.68 * Math.pow(Math.min(1, k), 0.9); // 나오는 간격 0.95초 → 0.27초 (처음부터 바쁘게, 뒤는 너무 가파르지 않게)
+const extraHp = (k) => (k > 0.5 ? 1 : 0) + (k > 0.85 ? 1 : 0);     // 뒤로 갈수록 몬스터가 튼튼해진다
+const speedUp = (k) => 1 + 0.5 * k;                                  // 빠르기 1배 → 1.5배
 
 const V = () => new THREE.Vector3();
 const wrapAng = (a) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -58,6 +64,19 @@ const wrapAng = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 // ctx: main.js가 넘겨주는 장면·소리·패널 도구
 export function createSurvivor(ctx) {
   const { scene, camera, panel } = ctx;
+
+  // HUD 거리 조건 (실험과 같은 A·B·C 값)
+  const HUD_CONDS = { A: '가까이', B: '초점 거리', C: '표적 거리' };
+  let hudCond = 'B';
+  const hudDist = () => { const S = ctx.S(); return hudCond === 'A' ? S.near : hudCond === 'C' ? S.target : S.focal; };
+  const hudLabel = (c = hudCond) => { const S = ctx.S(); return `${c} ${HUD_CONDS[c]} ${c === 'A' ? S.near : c === 'C' ? S.target : S.focal} m`; };
+  function setHudCond(c) {
+    hudCond = c;
+    layoutHud();
+    if (st && st.cards) layoutCards();
+    if (st) notice(`HUD 거리 ${hudLabel()}`, '#9fd8ff', 2.2);
+  }
+  const nextHudCond = () => ({ A: 'B', B: 'C', C: 'A' })[hudCond];
   const root = new THREE.Group();
   root.visible = false;
   scene.add(root);
@@ -87,6 +106,7 @@ export function createSurvivor(ctx) {
     return { g, inner, mixer: m.mixer, body: m.body, kind };
   }
   function prepare() {
+    hudCond = 'B'; // 다음 사람은 다시 초점 거리부터
     if (prepared) return;
     prepared = true;
     const tmp = new THREE.Group();
@@ -114,14 +134,14 @@ export function createSurvivor(ctx) {
   }
   widget('hearts', 640, 96, -16, 13, 15);
   widget('timer', 320, 128, 0, 15.5, 7);
-  widget('kills', 384, 128, 15, 13, 8);
+  widget('score', 448, 128, 16, 13, 9.5);
   widget('radar', 400, 400, -19, -12, 11);
   widget('level', 800, 140, 0, -17, 16);
   widget('ups', 480, 240, 19, -12, 10);
   widget('notice', 1200, 150, 0, 7, 26);
   const _zf = new THREE.Vector3(0, 0, 1);
   function layoutHud() {
-    const d = ctx.S().focal;
+    const d = hudDist();
     for (const w of Object.values(widgets)) {
       const dir = new THREE.Vector3(Math.sin(w.az * DEG) * Math.cos(w.el * DEG), Math.sin(w.el * DEG), -Math.cos(w.az * DEG) * Math.cos(w.el * DEG));
       w.mesh.position.copy(dir).multiplyScalar(d);
@@ -169,7 +189,7 @@ export function createSurvivor(ctx) {
     return { c, tex, mesh };
   })();
   function layoutCards() {
-    const d = ctx.S().focal, w = 2 * d * Math.tan(CARD_DEG * DEG / 2);
+    const d = hudDist(), w = 2 * d * Math.tan(CARD_DEG * DEG / 2);
     cardMeshes.forEach((m, i) => {
       const a = (i - 1) * CARD_GAP * DEG;
       m.parent.position.set(Math.sin(a) * d, -0.05, -Math.cos(a) * d);
@@ -211,9 +231,9 @@ export function createSurvivor(ctx) {
   function fresh() {
     const dur = ctx.svSeconds();
     return {
-      t: 0, hearts: SV_HEARTS, kills: 0, xp: 0, lv: 1, pendingLv: 0, up: {}, spawnAt: 0.6,
+      t: 0, hearts: SV_HEARTS, kills: 0, score: 0, xp: 0, lv: 1, pendingLv: 0, up: {}, spawnAt: 0.6,
       dur, f: dur / SV_BASE, // 이번 판 길이 (초)와 기준 대비 비율
-      swarms: [40, 85, 130, 165].map((x) => x * dur / SV_BASE), swarmN: [7, 9, 11, 13], notice: null, lastNow: 0,
+      swarms: [40, 85, 130, 165].map((x) => x * dur / SV_BASE), swarmN: [8, 11, 14, 18], notice: null, lastNow: 0,
       radarAt: 0, cards: null, hurtT: -1e9, lastAuto: 0, owlAt: 0, orbAng: 0,
       over: false, killsByKind: { slime: 0, demon: 0, ghost: 0, mushroom: 0 },
     };
@@ -244,9 +264,10 @@ export function createSurvivor(ctx) {
     const baseY = K.fly ? K.fly + (Math.random() - 0.5) * 0.3 : fit.up;
     e.g.position.set(h.pos.x - Math.sin(az) * d, baseY, h.pos.z - Math.cos(az) * d);
     e.inner.scale.setScalar(0.001);
+    const kk = st.t / st.dur, hp = K.hp + extraHp(kk);
     Object.assign(e, {
-      hp: K.hp, maxHp: K.hp, baseY, born: st.t, dying: false, phase: Math.random() * Math.PI * 2,
-      speed: K.speed * (1 + 0.35 * st.t / st.dur) * (0.9 + Math.random() * 0.2),
+      hp, maxHp: hp, baseY, born: st.t, dying: false, phase: Math.random() * Math.PI * 2,
+      speed: K.speed * speedUp(kk) * (0.9 + Math.random() * 0.2),
       squashT: -1e9, orbHitAt: -1e9, push: V(), r: fit.r, warned: false,
     });
     e.g.lookAt(h.pos.x, baseY, h.pos.z);
@@ -258,9 +279,10 @@ export function createSurvivor(ctx) {
   function spawnTick() {
     if (st.t < st.spawnAt) return;
     const k = st.t / st.dur;
-    const interval = 1.55 - 1.2 * Math.pow(Math.min(1, k), 0.85); // 1.55초 → 0.35초
-    st.spawnAt = st.t + interval * (0.75 + Math.random() * 0.5);
-    spawn(pickKind(), Math.random() * Math.PI * 2);
+    st.spawnAt = st.t + spawnGap(k) * (0.75 + Math.random() * 0.5);
+    const az = Math.random() * Math.PI * 2;
+    spawn(pickKind(), az);
+    if (k > 0.55 && Math.random() < 0.3) spawn(pickKind(), az + (Math.random() - 0.5) * 0.6); // 후반엔 가끔 둘씩
   }
   // 무리: 한 방향(60°)에서 여러 마리가 한꺼번에
   function swarmTick() {
@@ -328,10 +350,11 @@ export function createSurvivor(ctx) {
     remove(e);
     if (st.over) return;
     st.kills++; st.killsByKind[e.kind]++;
+    st.score += K.xp * 10;
     st.xp += K.xp;
     while (st.xp >= xpNeed(st.lv + st.pendingLv)) { st.xp -= xpNeed(st.lv + st.pendingLv); st.pendingLv++; }
     ctx.addFxObj(makeBurst(pos, K.color, 0.16, now));
-    ctx.addFxObj(makeFloatText(`+${K.xp}`, pos.clone().setY(pos.y + 0.35), 0.16, now));
+    ctx.addFxObj(makeFloatText(`+${K.xp * 10}`, pos.clone().setY(pos.y + 0.35), 0.16, now));
     ctx.sfx.hitSfx(e.kind);
     // 폭발탄: 주변에 피해 1
     const br = BOOM_R[lvOf('boom')];
@@ -378,10 +401,11 @@ export function createSurvivor(ctx) {
         '사방에서 몬스터가 다가온다. 돌아보며 쏴라!',
         `몬스터 ${SV_HEARTS}마리가 닿으면 끝 · ${durText(ctx.svSeconds())} 버티면 생존`,
         '레벨이 오르면 강화 카드를 하나 쏴서 고른다',
-        `퀘스트 창은 눈이 가장 편했던 초점 거리 ${ctx.S().focal} m에`,
+        '몬스터마다 10–30점 · 튼튼한 몬스터일수록 높은 점수',
+        `퀘스트 창은 눈이 가장 편했던 초점 거리 ${ctx.S().focal} m에 (일시정지에서 거리를 바꿔 볼 수 있다)`,
       ],
       buttons: [{ label: '시작', onClick: start }],
-      footerL: best ? `오늘 최고 기록: ${best.kills}마리` : '',
+      footerL: best ? `오늘 최고 기록: ${ptsOf(best).toLocaleString('en-US')}점` : '',
       footerR: `일시정지: ${ctx.pauseKey()}`,
     });
   }
@@ -483,12 +507,12 @@ export function createSurvivor(ctx) {
       o.position.set(h.pos.x + Math.sin(a) * 1.55, 1.0 + Math.sin(now / 300 + i) * 0.08, h.pos.z + Math.cos(a) * 1.55);
       o.children[0].material.opacity = 0.7 + 0.3 * Math.sin(now / 90 + i);
       for (const e of enemies) {
-        if (e.dying || st.t - e.orbHitAt < 0.6) continue;
+        if (e.dying || st.t - e.orbHitAt < 0.9) continue; // 같은 몬스터는 0.9초에 한 번만
         const dx = e.g.position.x - o.position.x, dz = e.g.position.z - o.position.z;
         if (dx * dx + dz * dz < (0.35 + e.r) ** 2) {
           e.orbHitAt = st.t;
           ctx.addFxObj(makeBurst(o.position.clone(), 0x6ff0ff, 0.06, now));
-          damage(e, 1, now, new THREE.Vector3(dx, 0, dz));
+          damage(e, 1, now, null); // 밀어내지 않는다: 밀면 룬이 끝없는 방패가 되어 아무것도 못 닿았다 (12/10)
         }
       }
     });
@@ -600,7 +624,7 @@ export function createSurvivor(ctx) {
       if (C.picked === i) s *= 1.08 + 0.25 * pk;
       else if (C.picked >= 0) { op = 1 - pk; s *= 1 - 0.3 * pk; }
       if (now < C.unlockAt) op *= 0.75;
-      m.scale.setScalar(Math.max(0.001, s) * 2 * ctx.S().focal * Math.tan(CARD_DEG * DEG / 2));
+      m.scale.setScalar(Math.max(0.001, s) * 2 * hudDist() * Math.tan(CARD_DEG * DEG / 2));
       m.material.opacity = op;
     });
     const kb = Math.min(1, (now - C.t0) / 300);
@@ -611,18 +635,20 @@ export function createSurvivor(ctx) {
   function setHover(i) { if (st && st.cards) st.cards.hover = i; }
 
   // ---------------- 끝 ----------------
+  const ptsOf = (r) => (r.score != null ? r.score : r.kills * 10); // 점수가 없던 옛 기록은 처치 × 10
+  const byScore = (a, b) => ptsOf(b) - ptsOf(a) || b.t - a.t;
   function loadBest() {
     try { return JSON.parse(localStorage.getItem(BEST_KEY) || '[]'); } catch { return []; }
   }
   // 오늘, 같은 플레이 시간으로 한 기록만 (많이 잡은 순)
   function todayBest(dur) {
     const today = new Date().toDateString();
-    return loadBest().filter((r) => r.day === today && (r.dur || SV_BASE) === dur).sort((a, b) => b.kills - a.kills || b.t - a.t);
+    return loadBest().filter((r) => r.day === today && (r.dur || SV_BASE) === dur).sort(byScore);
   }
   function saveBest(rec) {
     const list = todayBest(rec.dur);
     list.push(rec);
-    list.sort((a, b) => b.kills - a.kills || b.t - a.t);
+    list.sort(byScore);
     const others = loadBest().filter((r) => !list.includes(r) && !(r.day === rec.day && (r.dur || SV_BASE) === rec.dur));
     try { localStorage.setItem(BEST_KEY, JSON.stringify([...list.slice(0, 20), ...others.slice(0, 40)])); } catch { /* 저장 불가 */ }
     return { rank: list.indexOf(rec) + 1, best: list[0], n: list.length };
@@ -640,7 +666,7 @@ export function createSurvivor(ctx) {
     ctx.setPhase('svdone');
     if (survived) ctx.sfx.chime([659, 880, 1175, 1568], 0.12, 0.1, 0.4);
     else { ctx.sfx.sweep('sawtooth', 400, 80, 0.9, 0.08); ctx.sfx.haptic(null, 1, 300); }
-    const rec = { kills: st.kills, t: Math.round(Math.min(st.t, st.dur)), dur: st.dur, lv: st.lv, survived, day: new Date().toDateString() };
+    const rec = { score: st.score, kills: st.kills, t: Math.round(Math.min(st.t, st.dur)), dur: st.dur, lv: st.lv, survived, day: new Date().toDateString() };
     const { rank, best, n } = saveBest(rec);
     const sec = rec.t, mmss = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
     ctx.after(survived ? 300 : 900, () => {
@@ -649,12 +675,12 @@ export function createSurvivor(ctx) {
         followHead: true,
         glow: survived && rank === 1,
         kicker: survived ? `${durText(st.dur)} 생존 성공!` : `쓰러졌다… ${mmss} 버팀`,
-        title: `처치 ${rec.kills}마리`,
+        title: `${rec.score.toLocaleString('en-US')}점`,
         lines: [rank === 1 && n > 1 ? '오늘 최고 기록!' : `오늘 ${n}명 중 ${rank}위`],
         stats: [
+          { label: '처치', value: `${rec.kills}마리` },
           { label: '버틴 시간', value: mmss },
-          { label: '레벨', value: rec.lv },
-          { label: '오늘 최고', value: `${best.kills}마리` },
+          { label: '오늘 최고', value: `${ptsOf(best).toLocaleString('en-US')}점` },
         ],
         statsH: 92,
         buttons: [
@@ -673,7 +699,7 @@ export function createSurvivor(ctx) {
     paint('hearts', `${st.hearts}|${flash}`, (c, W, H) => drawHearts(c, W, H, st.hearts, SV_HEARTS, flash));
     const left = Math.max(0, Math.ceil(st.dur - st.t));
     paint('timer', left, (c, W, H) => drawTimer(c, W, H, left, left <= 10));
-    paint('kills', st.kills, (c, W, H) => drawKills(c, W, H, st.kills));
+    paint('score', st.score, (c, W, H) => drawScore(c, W, H, st.score));
     const need = xpNeed(st.lv), k = Math.min(1, st.xp / need);
     paint('level', `${st.lv}|${k.toFixed(3)}`, (c, W, H) => drawLevel(c, W, H, st.lv, k));
     const ups = UPGRADES.filter((u) => u.k !== 'heal' && lvOf(u.k)).map((u) => ({ k: u.k, l: lvOf(u.k) }));
@@ -733,6 +759,7 @@ export function createSurvivor(ctx) {
 
   return {
     prepare, intro, start, update, frame, cast, shoot, clear, hide, pick, setHover,
+    hudCond: () => hudCond, hudLabel, nextHudCond, setHudCond,
     state: () => st, enemies, KINDS,
     // 테스트용
     dbg: {
