@@ -4,7 +4,6 @@
 // 생명 10개를 다 잃거나 정한 시간(메뉴의 분, 기본 2분)이 지나면 끝나고, 점수(몬스터마다 10–30점)로 순위를 매긴다. 처치하면 경험치가 쌓이고, 레벨이 오르면
 // 강화 카드 셋 중 하나를 쏴서 고른다 (고르는 동안 시간이 멈춘다).
 // 퀘스트 창(HUD)은 실험 결과에서 눈이 가장 편했던 초점 거리(B, S.focal 1.4 m)에 두고 머리를 따라온다.
-// 일시정지 메뉴에서 실험의 A·B·C 거리로 바꿔 볼 수 있다 (관람객이 연구 결과를 직접 느껴 보게, 12/10). 다음 사람이면 B로 돌아간다.
 // ============================================================
 import * as THREE from 'three';
 import {
@@ -65,18 +64,8 @@ const wrapAng = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 export function createSurvivor(ctx) {
   const { scene, camera, panel } = ctx;
 
-  // HUD 거리 조건 (실험과 같은 A·B·C 값)
-  const HUD_CONDS = { A: '가까이', B: '초점 거리', C: '표적 거리' };
-  let hudCond = 'B';
-  const hudDist = () => { const S = ctx.S(); return hudCond === 'A' ? S.near : hudCond === 'C' ? S.target : S.focal; };
-  const hudLabel = (c = hudCond) => { const S = ctx.S(); return `${c} ${HUD_CONDS[c]} ${c === 'A' ? S.near : c === 'C' ? S.target : S.focal} m`; };
-  function setHudCond(c) {
-    hudCond = c;
-    layoutHud();
-    if (st && st.cards) layoutCards();
-    if (st) notice(`HUD 거리 ${hudLabel()}`, '#9fd8ff', 2.2);
-  }
-  const nextHudCond = () => ({ A: 'B', B: 'C', C: 'A' })[hudCond];
+  // HUD 거리: 실험에서 눈이 가장 편했던 초점 거리(B)로 고정 (12/10 A·B·C 바꾸기를 넣었다가 사용자 결정으로 뺌)
+  const hudDist = () => ctx.S().focal;
   const root = new THREE.Group();
   root.visible = false;
   scene.add(root);
@@ -106,7 +95,6 @@ export function createSurvivor(ctx) {
     return { g, inner, mixer: m.mixer, body: m.body, kind };
   }
   function prepare() {
-    hudCond = 'B'; // 다음 사람은 다시 초점 거리부터
     if (prepared) return;
     prepared = true;
     const tmp = new THREE.Group();
@@ -402,7 +390,7 @@ export function createSurvivor(ctx) {
         `몬스터 ${SV_HEARTS}마리가 닿으면 끝 · ${durText(ctx.svSeconds())} 버티면 생존`,
         '레벨이 오르면 강화 카드를 하나 쏴서 고른다',
         '몬스터마다 10–30점 · 튼튼한 몬스터일수록 높은 점수',
-        `퀘스트 창은 눈이 가장 편했던 초점 거리 ${ctx.S().focal} m에 (일시정지에서 거리를 바꿔 볼 수 있다)`,
+        `퀘스트 창은 눈이 가장 편했던 초점 거리 ${ctx.S().focal} m에`,
       ],
       buttons: [{ label: '시작', onClick: start }],
       footerL: best ? `오늘 최고 기록: ${ptsOf(best).toLocaleString('en-US')}점` : '',
@@ -759,7 +747,6 @@ export function createSurvivor(ctx) {
 
   return {
     prepare, intro, start, update, frame, cast, shoot, clear, hide, pick, setHover,
-    hudCond: () => hudCond, hudLabel, nextHudCond, setHudCond,
     state: () => st, enemies, KINDS,
     // 테스트용
     dbg: {

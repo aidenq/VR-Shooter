@@ -1842,8 +1842,6 @@ function pauseSpec(from) {
     buttons: [
       { label: '계속하기', onClick: resumeGame },
       ...(game.surv ? [
-        // HUD 거리를 실험의 A·B·C로 바꿔 본다 (누를 때마다 다음 거리, 뒤의 HUD가 바로 바뀐다)
-        { label: `HUD → ${sv.nextHudCond()} 거리`, onClick: () => { sv.setHudCond(sv.nextHudCond()); panel.show(pauseSpec(from)); } },
         { label: '다시 하기', onClick: () => { game.pausedFrom = null; sv.start(); } },
         { label: '다음 사람', onClick: () => { game.pausedFrom = null; hush(); panel.hide(); startSession(game.mode, false, true); } },
       ] : []),
@@ -1852,7 +1850,6 @@ function pauseSpec(from) {
       { label: game.mode === 'vr' ? 'VR 나가기' : '그만하기', onClick: abortToMenu },
     ],
     footerL: game.booth || game.surv ? '기록을 남기지 않는 모드입니다' : '지금까지 기록은 저장되어 있습니다',
-    ...(game.surv ? { footerR: `지금 HUD: ${sv.hudLabel()}`, rows: [2, 3] } : {}),
   };
 }
 function resumeGame() {
